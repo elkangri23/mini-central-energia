@@ -35,7 +35,10 @@ METRICS = {
     "consumption": {"label": "Consumo de la vivienda", "unit": "kW", "topic": "energy/consumption", "min": 0, "max": 30},
     "battery": {"label": "Batería", "unit": "%", "topic": "energy/battery", "min": 0, "max": 100},
 }
-DERIVED_METRICS = {"balance": {"label": "Balance producción-consumo", "unit": "kW"}}
+DERIVED_METRICS = {
+    "balance": {"label": "Balance producción-consumo", "unit": "kW"},
+    "battery_energy": {"label": "Energía almacenada en batería", "unit": "kWh"},
+}
 HISTORICAL_METRICS = {**METRICS, **DERIVED_METRICS}
 SIMULATOR_CONTROL_TOPIC = "energy/control/simulator"
 SIMULATOR_CONTROL = {
@@ -45,7 +48,11 @@ SIMULATOR_CONTROL = {
     "delay_seconds": max(0.0, float(os.getenv("SIMULATOR_DELAY_SECONDS", "8"))),
     "invalid_every": max(0, int(os.getenv("SIMULATOR_INVALID_EVERY", "0"))),
     "invalid_kind": os.getenv("SIMULATOR_INVALID_KIND", "unit"),
+    "solar_peak_kw": min(30.0, max(0.0, float(os.getenv("SIMULATOR_SOLAR_PEAK_KW", "5.2")))),
+    "consumption_scale": min(10.0, max(0.1, float(os.getenv("SIMULATOR_CONSUMPTION_SCALE", "1.0")))),
+    "latitude": min(90.0, max(-90.0, float(os.getenv("SIMULATOR_LATITUDE", "40.4168")))),
 }
+SIMULATOR_DEFAULT_CONTROL = dict(SIMULATOR_CONTROL)
 _simulator_control_lock = threading.Lock()
 _mqtt_client = None
 _mqtt_connected = False
@@ -272,6 +279,11 @@ def query_readings(metric: str, hours: int, limit: int) -> list[dict]:
                        WHERE metric = 'consumption' AND timestamp >= ? GROUP BY timestamp
                      ) AS c ON c.timestamp = p.timestamp"""
         raw_params = (cutoff_iso, cutoff_iso)
+    elif metric == "battery_energy":
+        raw_query = """SELECT event_id, 'battery_energy' AS metric, value * ? AS value,
+                            'kWh' AS unit, source, timestamp
+                     FROM readings WHERE metric = 'battery' AND timestamp >= ?"""
+        raw_params = (BATTERY_CAPACITY_KWH / 100, cutoff_iso)
     else:
         raw_query = """SELECT event_id, metric, value, unit, source, timestamp
                      FROM readings WHERE metric = ? AND timestamp >= ?"""
@@ -544,6 +556,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def simulator_config_payload(self) -> dict:
         with _simulator_control_lock:
             config = dict(SIMULATOR_CONTROL)
+        config["defaults"] = dict(SIMULATOR_DEFAULT_CONTROL)
         with _mqtt_lock:
             config["mqtt_connected"] = _mqtt_connected
         return config
@@ -552,7 +565,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def apply_simulator_config(payload: object) -> dict:
         if not isinstance(payload, dict):
             raise ValueError("El cuerpo debe ser un objeto JSON")
-        allowed = {"paused", "duplicate_every", "delay_every", "delay_seconds", "invalid_every", "invalid_kind"}
+        allowed = {
+            "paused", "duplicate_every", "delay_every", "delay_seconds", "invalid_every", "invalid_kind",
+            "solar_peak_kw", "consumption_scale", "latitude",
+        }
         unknown = set(payload) - allowed
         if unknown:
             raise ValueError(f"Parámetros desconocidos: {', '.join(sorted(unknown))}")
@@ -575,6 +591,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 <= value <= 300:
                 raise ValueError("delay_seconds debe estar entre 0 y 300")
             validated["delay_seconds"] = float(value)
+        for key, minimum, maximum in (("solar_peak_kw", 0, 30), ("consumption_scale", 0.1, 10), ("latitude", -90, 90)):
+            if key in payload:
+                value = payload[key]
+                if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not minimum <= value <= maximum:
+                    raise ValueError(f"{key} debe estar entre {minimum} y {maximum}")
+                validated[key] = float(value)
         if "paused" in payload:
             if not isinstance(payload["paused"], bool):
                 raise ValueError("paused debe ser true o false")
@@ -740,7 +762,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.send_json({"error": "Métrica no válida", "metrics": list(HISTORICAL_METRICS)}, 400)
             return
         try:
-            hours = min(24 * 7, max(1, int(query.get("hours", ["24"])[0])))
+            hours = min(24 * 30, max(1, int(query.get("hours", ["24"])[0])))
         except ValueError:
             self.send_json({"error": "hours debe ser un número entero"}, 400)
             return
@@ -756,20 +778,28 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if metric not in HISTORICAL_METRICS:
             self.send_json({"error": "Métrica no válida", "metrics": list(HISTORICAL_METRICS)}, 400)
             return
-        try:
-            hours = min(24 * 7, max(1, int(query.get("hours", ["24"])[0])))
-        except ValueError:
-            self.send_json({"error": "hours debe ser un número entero"}, 400)
+        all_value = query.get("all", ["0"])[0].lower()
+        if all_value not in ("0", "1", "false", "true"):
+            self.send_json({"error": "all debe ser 0 o 1"}, 400)
             return
+        all_history = all_value in ("1", "true")
+        hours = 24
+        if not all_history:
+            try:
+                hours = min(24 * 30, max(1, int(query.get("hours", ["24"])[0])))
+            except ValueError:
+                self.send_json({"error": "hours debe ser un número entero"}, 400)
+                return
 
-        filename = f"historico-{metric}-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}Z.csv"
+        period = "completo" if all_history else f"{hours}h"
+        filename = f"historico-{metric}-{period}-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}Z.csv"
         self.send_response(200)
         self.send_header("Content-Type", "text/csv; charset=utf-8")
         self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
         self.send_header("Cache-Control", "no-store")
         self.send_header("Connection", "close")
         self.end_headers()
-        chunks = self.csv_chunks(metric, hours)
+        chunks = self.csv_chunks(metric, hours, all_history)
         try:
             for chunk in chunks:
                 self.wfile.write(chunk)
@@ -778,9 +808,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
         finally:
             chunks.close()
 
-    def csv_chunks(self, metric: str, hours: int):
-        cutoff = datetime.fromtimestamp(datetime.now(timezone.utc).timestamp() - hours * 3600, timezone.utc)
-        cutoff_iso = cutoff.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    def csv_chunks(self, metric: str, hours: int, all_history: bool = False):
+        cutoff_iso = None
+        if not all_history:
+            cutoff = datetime.fromtimestamp(datetime.now(timezone.utc).timestamp() - hours * 3600, timezone.utc)
+            cutoff_iso = cutoff.isoformat(timespec="milliseconds").replace("+00:00", "Z")
         connection = connect_database()
         try:
             output = io.StringIO(newline="")
@@ -790,27 +822,43 @@ class DashboardHandler(BaseHTTPRequestHandler):
             output.seek(0)
             output.truncate(0)
             if metric == "balance":
+                time_filter = "" if all_history else " AND timestamp >= ?"
+                query = f"""WITH production AS (
+                             SELECT timestamp, AVG(value) AS value FROM readings
+                             WHERE metric = 'production'{time_filter} GROUP BY timestamp
+                           ), consumption AS (
+                             SELECT timestamp, AVG(value) AS value FROM readings
+                             WHERE metric = 'consumption'{time_filter} GROUP BY timestamp
+                           )
+                           SELECT 'balance:' || p.timestamp AS event_id,
+                                  p.value - c.value AS value, 'kW' AS unit, 'derived' AS source,
+                                  p.timestamp AS timestamp
+                           FROM production AS p JOIN consumption AS c ON c.timestamp = p.timestamp
+                           ORDER BY p.timestamp ASC, event_id ASC"""
+                params = () if all_history else (cutoff_iso, cutoff_iso)
+                cursor = connection.execute(query, params)
+            elif metric == "battery_energy":
+                time_filter = "" if all_history else " AND timestamp >= ?"
+                params = (BATTERY_CAPACITY_KWH / 100,) if all_history else (BATTERY_CAPACITY_KWH / 100, cutoff_iso)
                 cursor = connection.execute(
-                    """WITH production AS (
-                         SELECT timestamp, AVG(value) AS value FROM readings
-                         WHERE metric = 'production' AND timestamp >= ? GROUP BY timestamp
-                       ), consumption AS (
-                         SELECT timestamp, AVG(value) AS value FROM readings
-                         WHERE metric = 'consumption' AND timestamp >= ? GROUP BY timestamp
-                       )
-                       SELECT 'balance:' || p.timestamp AS event_id,
-                              p.value - c.value AS value, 'kW' AS unit, 'derived' AS source,
-                              p.timestamp AS timestamp
-                       FROM production AS p JOIN consumption AS c ON c.timestamp = p.timestamp
-                       ORDER BY p.timestamp ASC, event_id ASC""",
-                    (cutoff_iso, cutoff_iso),
+                    f"""SELECT event_id, value * ? AS value, 'kWh' AS unit, source, timestamp
+                        FROM readings WHERE metric = 'battery'{time_filter}
+                        ORDER BY timestamp ASC, event_id ASC""",
+                    params,
                 )
             else:
-                cursor = connection.execute(
-                    """SELECT event_id, value, unit, source, timestamp FROM readings
-                       WHERE metric = ? AND timestamp >= ? ORDER BY timestamp ASC, event_id ASC""",
-                    (metric, cutoff_iso),
-                )
+                if all_history:
+                    cursor = connection.execute(
+                        """SELECT event_id, value, unit, source, timestamp FROM readings
+                           WHERE metric = ? ORDER BY timestamp ASC, event_id ASC""",
+                        (metric,),
+                    )
+                else:
+                    cursor = connection.execute(
+                        """SELECT event_id, value, unit, source, timestamp FROM readings
+                           WHERE metric = ? AND timestamp >= ? ORDER BY timestamp ASC, event_id ASC""",
+                        (metric, cutoff_iso),
+                    )
             while rows := cursor.fetchmany(500):
                 for reading in rows:
                     writer.writerow([

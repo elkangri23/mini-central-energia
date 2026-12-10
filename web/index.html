@@ -66,13 +66,14 @@
     .diagnostic-value { display: block; margin-top: 5px; font-size: 21px; font-weight: 680; letter-spacing: -.7px; }
     .diagnostic-value.alert { color: #b56236; }
     .simulator-controls { margin-bottom: 18px; padding: 18px 20px; border: 1px solid var(--line); border-radius: 17px; background: var(--paper); box-shadow: 0 4px 18px #24372b05; }
-    .sim-control-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; }
+    .sim-control-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
     .sim-control-field { display: grid; gap: 7px; color: #637066; font-size: 10px; }
     .sim-control-field input[type="number"] { width: 100%; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); background: #fcfdfb; font: inherit; font-size: 12px; }
     .sim-pause-field { display: flex; align-items: center; gap: 8px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; color: #637066; font-size: 11px; }
     .sim-pause-field input { accent-color: var(--green); }
     .sim-control-actions { display: flex; align-items: center; gap: 12px; margin-top: 14px; }
     .sim-control-actions button { border: 0; border-radius: 8px; padding: 9px 13px; background: #193b2a; color: white; font: inherit; font-size: 11px; font-weight: 650; cursor: pointer; }
+    .sim-control-actions button.secondary { border: 1px solid var(--line); background: transparent; color: var(--ink); }
     .sim-control-actions button:disabled { opacity: .55; cursor: wait; }
     .sim-control-status { color: #78827b; font-size: 10px; }
     .energy-summary { margin-bottom: 18px; padding: 18px 20px; border: 1px solid var(--line); border-radius: 17px; background: var(--paper); box-shadow: 0 4px 18px #24372b05; }
@@ -247,8 +248,11 @@
         <label class="sim-control-field">Antigüedad de esa marca (segundos)<input id="sim-delay-seconds" type="number" min="0" max="300" step="1" value="8"></label>
         <label class="sim-control-field">Lectura inválida cada N ciclos (0 desactiva)<input id="sim-invalid-every" type="number" min="0" max="10000" step="1" value="0"></label>
         <label class="sim-control-field">Tipo de lectura inválida<select id="sim-invalid-kind"><option value="unit">Unidad incorrecta</option><option value="range">Valor fuera de rango</option></select></label>
+        <label class="sim-control-field">Potencia pico solar (kW)<input id="sim-solar-peak" type="number" min="0" max="30" step="0.1" value="5.2"></label>
+        <label class="sim-control-field">Escala del consumo (0,1–10)<input id="sim-consumption-scale" type="number" min="0.1" max="10" step="0.1" value="1"></label>
+        <label class="sim-control-field">Latitud (°)<input id="sim-latitude" type="number" min="-90" max="90" step="0.1" value="40.4168"></label>
       </div>
-      <div class="sim-control-actions"><button id="sim-apply" type="button">Aplicar configuración</button><span id="sim-control-status" class="sim-control-status" role="status">Cargando configuración…</span></div>
+      <div class="sim-control-actions"><button id="sim-apply" type="button">Aplicar configuración</button><button id="sim-reset" class="secondary" type="button" disabled>Restablecer valores iniciales</button><span id="sim-control-status" class="sim-control-status" role="status">Cargando configuración…</span></div>
     </section>
 
     <section class="chart-card" aria-label="Histórico de mediciones">
@@ -256,18 +260,21 @@
         <div><h2 class="chart-title">Histórico</h2><p id="chart-subtitle" class="chart-subtitle">Producción solar · últimos 24 h</p></div>
         <div class="controls">
           <button id="copy-view-link" class="export-button" type="button">Copiar vista</button>
-          <a id="export-csv" class="export-button" href="/api/export.csv?metric=production&amp;hours=24" download>↓ CSV</a>
+          <a id="export-csv" class="export-button" href="/api/export.csv?metric=production&amp;hours=24" download>CSV periodo</a>
+          <a id="export-all-csv" class="export-button" href="/api/export.csv?metric=production&amp;all=1" aria-label="Descargar todo el histórico de esta magnitud en CSV" title="Todo el histórico de la magnitud seleccionada" download>Todo CSV</a>
           <div class="segmented" aria-label="Magnitud del gráfico">
             <button type="button" data-metric="balance">Balance</button>
             <button type="button" class="active" data-metric="production">Producción</button>
             <button type="button" data-metric="consumption">Consumo</button>
             <button type="button" data-metric="battery">Batería</button>
+            <button type="button" data-metric="battery_energy">Batería kWh</button>
           </div>
           <div class="segmented" aria-label="Periodo del gráfico">
             <button type="button" data-hours="1">1 h</button>
             <button type="button" data-hours="6">6 h</button>
             <button type="button" class="active" data-hours="24">24 h</button>
             <button type="button" data-hours="168">7 d</button>
+            <button type="button" data-hours="720">30 d</button>
           </div>
         </div>
       </div>
@@ -290,6 +297,7 @@
       production: { label: 'Producción solar', unit: 'kW', color: '#2e8b57', valueId: 'production-value' },
       consumption: { label: 'Consumo de la vivienda', unit: 'kW', color: '#e28d4c', valueId: 'consumption-value' },
       battery: { label: 'Nivel de batería', unit: '%', color: '#739cda', valueId: 'battery-value' },
+      battery_energy: { label: 'Energía almacenada en batería', unit: 'kWh', color: '#4d8caa', valueId: 'battery-energy' },
       balance: { label: 'Balance producción-consumo', unit: 'kW', color: '#8b70bd', valueId: 'balance-value' },
     };
     function dashboardSelectionFromUrl() {
@@ -299,7 +307,7 @@
       const days = Number(params.get('days'));
       return {
         metric: Object.hasOwn(metrics, metric) ? metric : 'production',
-        hours: [1, 6, 24, 168].includes(hours) ? hours : 24,
+        hours: [1, 6, 24, 168, 720].includes(hours) ? hours : 24,
         days: [7, 14, 30].includes(days) ? days : 7,
       };
     }
@@ -422,6 +430,8 @@
         : `${Number(stats.average_delay_seconds).toLocaleString('es-ES', { maximumFractionDigits: 2 })} s`;
     }
 
+    let simulatorDefaultConfig = null;
+
     function showSimulatorConfig(config) {
       document.getElementById('sim-paused').checked = config.paused;
       document.getElementById('sim-duplicate-every').value = config.duplicate_every;
@@ -429,6 +439,9 @@
       document.getElementById('sim-delay-seconds').value = config.delay_seconds;
       document.getElementById('sim-invalid-every').value = config.invalid_every;
       document.getElementById('sim-invalid-kind').value = config.invalid_kind;
+      document.getElementById('sim-solar-peak').value = config.solar_peak_kw;
+      document.getElementById('sim-consumption-scale').value = config.consumption_scale;
+      document.getElementById('sim-latitude').value = config.latitude;
     }
 
     async function loadSimulatorConfig() {
@@ -437,6 +450,8 @@
         const response = await fetch('/api/simulator/config', { cache: 'no-store' });
         const config = await response.json();
         if (!response.ok) throw new Error(config.error || 'No se pudo leer la configuración');
+        simulatorDefaultConfig = config.defaults;
+        document.getElementById('sim-reset').disabled = !simulatorDefaultConfig;
         showSimulatorConfig(config);
         status.textContent = config.mqtt_connected ? 'Simulador conectado por MQTT' : 'Broker MQTT desconectado';
       } catch (error) {
@@ -446,8 +461,10 @@
 
     async function saveSimulatorConfig() {
       const button = document.getElementById('sim-apply');
+      const resetButton = document.getElementById('sim-reset');
       const status = document.getElementById('sim-control-status');
       button.disabled = true;
+      resetButton.disabled = true;
       status.textContent = 'Enviando configuración…';
       const payload = {
         paused: document.getElementById('sim-paused').checked,
@@ -456,6 +473,9 @@
         delay_seconds: Number(document.getElementById('sim-delay-seconds').value),
         invalid_every: Number(document.getElementById('sim-invalid-every').value),
         invalid_kind: document.getElementById('sim-invalid-kind').value,
+        solar_peak_kw: Number(document.getElementById('sim-solar-peak').value),
+        consumption_scale: Number(document.getElementById('sim-consumption-scale').value),
+        latitude: Number(document.getElementById('sim-latitude').value),
       };
       try {
         const response = await fetch('/api/simulator/config', {
@@ -473,7 +493,14 @@
         status.textContent = error.message;
       } finally {
         button.disabled = false;
+        resetButton.disabled = !simulatorDefaultConfig;
       }
+    }
+
+    async function resetSimulatorConfig() {
+      if (!simulatorDefaultConfig) return;
+      showSimulatorConfig(simulatorDefaultConfig);
+      await saveSimulatorConfig();
     }
 
     let energyRefreshInProgress = false;
@@ -518,12 +545,14 @@
         rows.replaceChildren();
         const totals = Object.fromEntries(['production', 'consumption', 'balance'].map((metric) => [metric, { kwh: 0, hasData: false, coveredHours: 0 }]));
         let periodHours = 0;
-        for (const day of data.days) {
+        const currentDate = data.days[data.days.length - 1]?.date;
+        for (const day of [...data.days].reverse()) {
           const durationHours = Number(day.duration_hours);
           periodHours += durationHours;
           const row = document.createElement('tr');
           const date = document.createElement('td');
-          date.textContent = new Date(`${day.date}T12:00:00`).toLocaleDateString('es-ES', { weekday: 'short', day: '2-digit', month: 'short' });
+          const dateLabel = new Date(`${day.date}T12:00:00`).toLocaleDateString('es-ES', { weekday: 'short', day: '2-digit', month: 'short' });
+          date.textContent = day.date === currentDate ? `${dateLabel} · hoy (parcial)` : dateLabel;
           row.append(date);
           for (const metric of ['production', 'consumption', 'balance']) {
             const cell = document.createElement('td');
@@ -573,11 +602,17 @@
       latestReadings = (await response.json()).readings;
       drawChart(latestReadings);
       const info = metrics[selectedMetric];
-      const periodLabel = selectedHours === 168 ? 'últimos 7 días' : `últimos ${selectedHours} h`;
-      document.getElementById('chart-subtitle').textContent = `${info.label} · ${periodLabel}`;
+      const periodLabel = selectedHours === 720
+        ? 'últimos 30 días'
+        : selectedHours === 168
+          ? 'últimos 7 días'
+          : `últimos ${selectedHours} h`;
+      const metricLabel = selectedMetric === 'battery_energy' ? `${info.label} · capacidad actual` : info.label;
+      document.getElementById('chart-subtitle').textContent = `${metricLabel} · ${periodLabel}`;
       document.getElementById('legend-label').textContent = `${info.label} (${info.unit})`;
       document.getElementById('legend-line').style.background = info.color;
       document.getElementById('export-csv').href = `/api/export.csv?metric=${selectedMetric}&hours=${selectedHours}`;
+      document.getElementById('export-all-csv').href = `/api/export.csv?metric=${selectedMetric}&all=1`;
     }
 
     function drawChart(readings) {
@@ -712,6 +747,7 @@
       window.setTimeout(() => { button.textContent = 'Copiar vista'; }, 2200);
     });
     document.getElementById('sim-apply').addEventListener('click', saveSimulatorConfig);
+    document.getElementById('sim-reset').addEventListener('click', resetSimulatorConfig);
     window.addEventListener('resize', () => drawChart(latestReadings));
     const historyCanvas = document.getElementById('history-chart');
     const chartTooltip = document.getElementById('chart-tooltip');

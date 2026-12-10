@@ -29,6 +29,9 @@ DELAY_SECONDS = max(0.0, float(os.getenv("SIMULATOR_DELAY_SECONDS", "8")))
 INVALID_EVERY = max(0, int(os.getenv("SIMULATOR_INVALID_EVERY", "0")))
 INVALID_KIND = os.getenv("SIMULATOR_INVALID_KIND", "unit")
 SIMULATOR_TIMEZONE = ZoneInfo(os.getenv("SIMULATOR_TIMEZONE", "Europe/Madrid"))
+SIMULATOR_LATITUDE = min(90.0, max(-90.0, float(os.getenv("SIMULATOR_LATITUDE", "40.4168"))))
+SIMULATOR_SOLAR_PEAK_KW = min(30.0, max(0.0, float(os.getenv("SIMULATOR_SOLAR_PEAK_KW", "5.2"))))
+SIMULATOR_CONSUMPTION_SCALE = min(10.0, max(0.1, float(os.getenv("SIMULATOR_CONSUMPTION_SCALE", "1.0"))))
 STATE_PATH = Path(os.getenv("SIMULATOR_STATE_PATH", "data/simulator-state.json"))
 CONTROL_TOPIC = "energy/control/simulator"
 TOPICS = {
@@ -45,6 +48,9 @@ control = {
     "delay_seconds": DELAY_SECONDS,
     "invalid_every": INVALID_EVERY,
     "invalid_kind": INVALID_KIND,
+    "solar_peak_kw": SIMULATOR_SOLAR_PEAK_KW,
+    "consumption_scale": SIMULATOR_CONSUMPTION_SCALE,
+    "latitude": SIMULATOR_LATITUDE,
 }
 
 
@@ -69,6 +75,9 @@ def on_message(client, userdata, message) -> None:
         delay_seconds = payload.get("delay_seconds")
         invalid_every = payload.get("invalid_every", control["invalid_every"])
         invalid_kind = payload.get("invalid_kind", control["invalid_kind"])
+        solar_peak_kw = payload.get("solar_peak_kw", control["solar_peak_kw"])
+        consumption_scale = payload.get("consumption_scale", control["consumption_scale"])
+        latitude = payload.get("latitude", control["latitude"])
         if not isinstance(paused, bool):
             raise ValueError("paused no es booleano")
         if isinstance(duplicate_every, bool) or not isinstance(duplicate_every, int) or not 0 <= duplicate_every <= 10000:
@@ -81,6 +90,12 @@ def on_message(client, userdata, message) -> None:
             raise ValueError("invalid_every fuera de rango")
         if invalid_kind not in ("unit", "range"):
             raise ValueError("invalid_kind debe ser 'unit' o 'range'")
+        if isinstance(solar_peak_kw, bool) or not isinstance(solar_peak_kw, (int, float)) or not math.isfinite(solar_peak_kw) or not 0 <= solar_peak_kw <= 30:
+            raise ValueError("solar_peak_kw fuera de rango")
+        if isinstance(consumption_scale, bool) or not isinstance(consumption_scale, (int, float)) or not math.isfinite(consumption_scale) or not 0.1 <= consumption_scale <= 10:
+            raise ValueError("consumption_scale fuera de rango")
+        if isinstance(latitude, bool) or not isinstance(latitude, (int, float)) or not math.isfinite(latitude) or not -90 <= latitude <= 90:
+            raise ValueError("latitude fuera de rango")
         with control_lock:
             control.update({
                 "paused": paused,
@@ -89,6 +104,9 @@ def on_message(client, userdata, message) -> None:
                 "delay_seconds": float(delay_seconds),
                 "invalid_every": invalid_every,
                 "invalid_kind": invalid_kind,
+                "solar_peak_kw": float(solar_peak_kw),
+                "consumption_scale": float(consumption_scale),
+                "latitude": float(latitude),
             })
         print(f"Simulador: configuración actualizada {control}", flush=True)
     except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError, OverflowError) as error:
@@ -106,15 +124,36 @@ def on_disconnect(client, userdata, disconnect_flags, reason_code, properties) -
     print("Simulador: conexión interrumpida; esperando reconexión", flush=True)
 
 
-def make_readings(battery: float) -> tuple[dict[str, float], float]:
+def make_readings(
+    battery: float,
+    solar_peak_kw: float = SIMULATOR_SOLAR_PEAK_KW,
+    consumption_scale: float = SIMULATOR_CONSUMPTION_SCALE,
+    latitude_degrees: float = SIMULATOR_LATITUDE,
+) -> tuple[dict[str, float], float]:
     now = datetime.now(SIMULATOR_TIMEZONE)
     hour = now.hour + now.minute / 60 + now.second / 3600
-    daylight = max(0.0, math.sin(math.pi * (hour - 6) / 12)) if 6 <= hour <= 18 else 0.0
+    day_of_year = now.timetuple().tm_yday
+    latitude = math.radians(latitude_degrees)
+    declination = math.radians(23.44) * math.sin(2 * math.pi * (284 + day_of_year) / 365)
+    cosine_hour_angle = -math.tan(latitude) * math.tan(declination)
+    if cosine_hour_angle >= 1:
+        daylight = 0.0
+    else:
+        daylight_hours = 24.0 if cosine_hour_angle <= -1 else 2 * math.degrees(math.acos(cosine_hour_angle)) / 15
+        solar_noon = 12.5 + (1.0 if now.dst() and now.dst().total_seconds() else 0.0)
+        sunrise = solar_noon - daylight_hours / 2
+        daylight = max(0.0, math.sin(math.pi * (hour - sunrise) / daylight_hours)) if sunrise < hour < sunrise + daylight_hours else 0.0
+    summer_solstice_day = 172 if latitude_degrees >= 0 else 355
+    seasonal_irradiance = 0.25 + 0.75 * (0.5 + 0.5 * math.cos(2 * math.pi * (day_of_year - summer_solstice_day) / 365))
     cloud_cover = random.uniform(0.62, 1.0)
-    production = max(0.0, 5.2 * daylight * cloud_cover + random.uniform(-0.08, 0.08))
+    production = min(
+        solar_peak_kw,
+        max(0.0, solar_peak_kw * daylight * (seasonal_irradiance * cloud_cover + random.uniform(-0.015, 0.015))),
+    )
     morning_peak = math.exp(-((hour - 8) / 1.8) ** 2)
     evening_peak = math.exp(-((hour - 20) / 2.2) ** 2)
-    consumption = max(0.25, 0.58 + 0.65 * morning_peak + 1.15 * evening_peak + random.uniform(-0.12, 0.12))
+    household_load = 0.58 + 0.65 * morning_peak + 1.15 * evening_peak + random.uniform(-0.12, 0.12)
+    consumption = min(30.0, max(0.1, household_load * consumption_scale))
     net_energy_kwh = (production - consumption) * INTERVAL / 3600
     battery_change = (
         net_energy_kwh * BATTERY_CHARGE_EFFICIENCY
@@ -178,7 +217,12 @@ def main() -> None:
                 if delayed_cycle:
                     measured_at -= timedelta(seconds=settings["delay_seconds"])
                 timestamp = measured_at.isoformat(timespec="milliseconds").replace("+00:00", "Z")
-                readings, battery = make_readings(battery)
+                readings, battery = make_readings(
+                    battery,
+                    settings["solar_peak_kw"],
+                    settings["consumption_scale"],
+                    settings["latitude"],
+                )
                 for metric, value in readings.items():
                     topic, unit = TOPICS[metric]
                     payload = {
