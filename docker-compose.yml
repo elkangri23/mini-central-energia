@@ -1,0 +1,45 @@
+services:
+  broker:
+    image: eclipse-mosquitto:2
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:1883:1883"
+    volumes:
+      - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - mosquitto-data:/mosquitto/data
+
+  ingestor:
+    build: .
+    command: python app.py
+    restart: unless-stopped
+    environment:
+      MQTT_HOST: broker
+      MQTT_PORT: "1883"
+      DATABASE_PATH: /data/energy.db
+      STALE_AFTER_SECONDS: "20"
+      DELAYED_AFTER_SECONDS: "5"
+      FUTURE_TOLERANCE_SECONDS: "5"
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - energy-data:/data
+    depends_on:
+      - broker
+
+  simulator:
+    build: .
+    command: python simulator.py
+    restart: unless-stopped
+    environment:
+      MQTT_HOST: broker
+      MQTT_PORT: "1883"
+      SIMULATOR_INTERVAL_SECONDS: "${SIMULATOR_INTERVAL_SECONDS:-3}"
+      SIMULATOR_DUPLICATE_EVERY: "${SIMULATOR_DUPLICATE_EVERY:-0}"
+      SIMULATOR_DELAY_EVERY: "${SIMULATOR_DELAY_EVERY:-0}"
+      SIMULATOR_DELAY_SECONDS: "${SIMULATOR_DELAY_SECONDS:-8}"
+    depends_on:
+      - broker
+
+volumes:
+  energy-data:
+  mosquitto-data:

@@ -1,53 +1,88 @@
 # Mini central de energía
 
-## De qué va
+Prototipo local de telemetría energética con mediciones simuladas. El recorrido de una lectura es:
 
-Un panel local que muestra producción y consumo a partir de mediciones simuladas. Un proceso publica datos, otro los recibe y los almacena, y una interfaz presenta valores actuales e históricos.
+```text
+simulator.py ── MQTT/QoS 1 ──> Mosquitto ──> app.py ──> SQLite ──> panel web
+```
 
-La central no controlará una instalación eléctrica real; es una maqueta para entender cómo viajan y se observan datos continuos.
+El proyecto no se conecta ni controla una instalación eléctrica real. Las cifras sirven para explorar mensajería, persistencia, histórico y detección de interrupciones.
 
-## Objetivo
+## Arranque rápido
 
-Montar una pequeña tubería de telemetría de extremo a extremo y comprobar qué ocurre cuando los mensajes se retrasan, se duplican o se interrumpe una parte del sistema.
+Requisitos: Docker Desktop y Docker Compose.
 
-## Qué queremos aprender
+Desde la carpeta del proyecto:
 
-- Modelar mediciones con marca temporal, unidad y origen.
-- Usar mensajería pub/sub y entender tópicos, suscripciones y calidad de servicio.
-- Separar productor, transporte, almacenamiento y visualización.
-- Procesar eventos continuos sin bloquear el panel.
-- Consultar datos recientes e históricos y representarlos en gráficos.
-- Recuperarse de una desconexión y detectar datos atrasados o ausentes.
-- Diferenciar simulación de telemetría e integración con dispositivos reales.
+```sh
+docker compose up --build
+```
 
-## Concepto que probaremos
+Abre [http://localhost:8000](http://localhost:8000). La primera compilación descarga la imagen de Python y la del broker. Para detener los servicios, pulsa `Ctrl+C`; para arrancarlos en segundo plano, añade `-d` y después usa `docker compose down`.
 
-Un simulador genera producción solar, consumo doméstico y nivel de batería. Publica cada medición en un tópico. Un servicio suscrito valida y almacena los eventos, mientras un panel muestra valores en directo y series temporales. La interrupción del simulador o del broker permitirá comprobar cómo se recupera el flujo.
+El historial se conserva en el volumen `energy-data`, incluso al recrear los contenedores. Para borrar todos los datos locales de la maqueta, ejecuta `docker compose down -v`.
 
-## Cómo la desarrollaríamos
+## Qué incluye
 
-1. **Modelo de datos.** Definir magnitudes, unidades, origen y timestamp para cada lectura.
-2. **Simulador.** Generar valores plausibles con ciclos de día/noche, nubes y cambios de consumo.
-3. **Mensajería.** Publicar las mediciones mediante MQTT en un broker local.
-4. **Ingesta y persistencia.** Validar y guardar las mediciones con una estrategia simple para consultar por periodo.
-5. **Panel.** Mostrar valores actuales, gráficos sencillos y el estado de conexión de cada fuente.
-6. **Pruebas de interrupción.** Parar y reiniciar componentes, introducir retrasos y documentar las pérdidas, duplicados y recuperación.
+- **Broker:** Mosquitto acepta conexiones MQTT locales en el puerto `1883`.
+- **Simulador:** publica producción solar, consumo doméstico y nivel de batería cada tres segundos. La producción sigue un ciclo de día y noche, con variación de nubes; el consumo tiene picos orientativos por la mañana y por la tarde.
+- **Ingesta y API:** valida los mensajes, guarda lecturas en SQLite y expone el panel y el histórico por HTTP en el puerto `8000`.
+- **Panel:** muestra el último valor de cada magnitud, el estado del broker y de las fuentes, y un gráfico que se puede cambiar entre métricas y periodos de 1, 6 o 24 horas, o siete días. En periodos largos el histórico se muestrea de forma uniforme y conserva el primer y último punto. Permite descargar las lecturas visibles en CSV y consultar contadores de recepción, duplicados, retrasos, mensajes no válidos y errores de almacenamiento.
 
-## Alcance inicial
+Una fuente se marca como atrasada cuando pasan más de 20 segundos sin recibir una lectura nueva. Un mensaje se contabiliza como retrasado si su marca temporal llega con más de 5 segundos de demora. Los contadores y la demora media empiezan de nuevo al reiniciar el ingestor; el histórico SQLite se conserva. Al pausar el simulador, el panel refleja la interrupción; al reanudarlo, las medidas vuelven a llegar. Si se detiene el broker, los procesos intentan reconectarse.
 
-- Un simulador, un broker local, un proceso de ingesta y un panel.
-- Tres señales simuladas: producción, consumo y batería.
-- Gráfico histórico y valores en vivo.
-- Ejecución local, por ejemplo mediante contenedores, para levantar el conjunto fácilmente.
+## Simular anomalías e interrupciones
 
-## Tecnologías candidatas
+Puedes activar la publicación duplicada o con marca temporal atrasada desde un archivo `.env` local:
 
-MQTT con Mosquitto, un backend ligero con almacenamiento temporal/relacional y una interfaz web con gráficos. Los contenedores pueden simplificar el arranque en local. Ninguna tecnología de hardware real es necesaria para el prototipo.
+```sh
+cp .env.example .env
+```
 
-## Terminado cuando
+Edita, por ejemplo, `SIMULATOR_DUPLICATE_EVERY=5` para repetir cada cinco ciclos los mismos eventos y `SIMULATOR_DELAY_EVERY=4` para marcar cada cuarto ciclo con ocho segundos de retraso. Después recrea el simulador:
 
-El panel refleja mediciones simuladas en directo, permite consultar el historial y comunica claramente si el flujo está conectado o interrumpido. Al reiniciar el emisor o el transporte, se observa y explica cómo vuelve a fluir la telemetría.
+```sh
+docker compose up -d --force-recreate simulator
+```
 
-## Fuera del primer prototipo
+Pon ambas opciones en `0` y vuelve a recrear el servicio para regresar al modo normal. Para observar una parada del emisor, ejecuta `docker compose stop simulator` y reanúdalo con `docker compose start simulator`. Para observar la reconexión al broker, puedes usar los mismos comandos con `broker`. El indicador de fuente atrasada aparece tras 20 segundos sin lecturas, mientras que los contadores de demora detectan marcas temporales con más de cinco segundos de retraso.
 
-Control de inversores, conexión a la instalación doméstica, automatizaciones eléctricas y datos de producción real. El prototipo no debe presentarse como herramienta de monitorización real.
+## Mensajes MQTT
+
+Se publican lecturas individuales en estos tópicos:
+
+| Tópico | Magnitud | Unidad |
+| --- | --- | --- |
+| `energy/production` | Producción solar | `kW` |
+| `energy/consumption` | Consumo de la vivienda | `kW` |
+| `energy/battery` | Nivel de batería | `%` |
+
+Ejemplo de payload:
+
+```json
+{
+  "event_id": "identificador-único",
+  "timestamp": "2026-12-10T12:00:00.000Z",
+  "source": "simulator-1",
+  "value": 2.45,
+  "unit": "kW"
+}
+```
+
+La ingesta descarta JSON incorrecto, unidades inesperadas, potencias fuera de `0–30 kW`, niveles de batería fuera de `0–100 %` y marcas temporales sin zona horaria o más de cinco segundos adelantadas respecto al ingestor. El identificador es único en SQLite, por lo que recibir de nuevo el mismo evento no crea una segunda fila.
+
+## API local
+
+- `GET /api/status`: conexión con MQTT, valor y antigüedad de la última lectura de cada magnitud, y estadísticas del proceso de ingesta actual.
+- `GET /api/readings?metric=production&hours=24`: histórico ordenado por fecha. `metric` admite `production`, `consumption` y `battery`; `hours` va de 1 a 168.
+- `GET /api/export.csv?metric=production&hours=24`: descarga las lecturas del periodo en CSV UTF-8, separado por punto y coma y con fechas UTC.
+
+## Estructura
+
+```text
+app.py                  Ingesta MQTT, almacenamiento SQLite y API HTTP
+simulator.py            Generador y publicador de mediciones
+web/index.html          Panel adaptable a escritorio y móvil
+mosquitto/mosquitto.conf Configuración del broker local
+docker-compose.yml      Arranque conjunto de los servicios
+```

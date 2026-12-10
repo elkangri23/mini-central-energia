@@ -1,0 +1,390 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f4f6f2">
+  <title>Central de energía</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #17241d;
+      --muted: #78827b;
+      --line: #e7ebe4;
+      --paper: #fff;
+      --canvas: #f4f6f2;
+      --green: #2e8b57;
+      --lime: #d7ed87;
+      --orange: #e28d4c;
+      --blue: #739cda;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; color: var(--ink); background: var(--canvas); }
+    .shell { max-width: 1220px; margin: 0 auto; padding: 34px 32px 48px; }
+    header { display: flex; justify-content: space-between; align-items: center; gap: 20px; margin-bottom: 34px; }
+    .brand { display: flex; align-items: center; gap: 13px; }
+    .brand-mark { width: 42px; height: 42px; display: grid; place-items: center; border-radius: 14px; background: #193b2a; color: var(--lime); font-size: 23px; }
+    .brand-name { font-size: 15px; font-weight: 720; letter-spacing: -.3px; }
+    .brand-caption { margin-top: 3px; color: var(--muted); font-size: 12px; }
+    .system-status { display: flex; align-items: center; gap: 9px; border: 1px solid var(--line); background: var(--paper); border-radius: 999px; padding: 10px 14px; color: #536057; font-size: 12px; font-weight: 600; }
+    .dot { width: 8px; height: 8px; background: #b6c0b9; border-radius: 50%; }
+    .dot.online { background: #39a86c; box-shadow: 0 0 0 4px #e6f4eb; }
+    .dot.offline { background: #d58450; box-shadow: 0 0 0 4px #fbefe6; }
+    .eyebrow { color: var(--green); font-size: 11px; font-weight: 750; letter-spacing: 1.45px; text-transform: uppercase; }
+    h1 { margin: 10px 0 8px; font-size: clamp(29px, 4vw, 40px); letter-spacing: -1.7px; line-height: 1.1; }
+    .intro { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.6; }
+    .topline { display: flex; justify-content: space-between; align-items: end; gap: 24px; margin-bottom: 27px; }
+    .demo-badge { flex: 0 0 auto; color: #657166; background: #e9eee5; padding: 9px 12px; border-radius: 10px; font-size: 11px; font-weight: 600; }
+    .cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-bottom: 18px; }
+    .card, .diagnostics-card, .chart-card, .foot-card { border: 1px solid var(--line); background: var(--paper); border-radius: 17px; box-shadow: 0 4px 18px #24372b05; }
+    .card { padding: 20px 21px 17px; min-height: 146px; }
+    .card-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .card-label { color: #606d63; font-size: 13px; font-weight: 590; }
+    .card-icon { width: 32px; height: 32px; display: grid; place-items: center; background: #eff5e6; border-radius: 10px; color: var(--green); font-size: 17px; }
+    .card-value { margin-top: 13px; font-size: 34px; font-weight: 670; letter-spacing: -1.5px; }
+    .card-value span { margin-left: 4px; color: #7b857d; font-size: 15px; font-weight: 520; letter-spacing: 0; }
+    .card-foot { display: flex; align-items: center; gap: 7px; margin-top: 7px; color: #849087; font-size: 11px; }
+    .card-foot .dot { width: 6px; height: 6px; }
+    .battery-track { width: 100%; height: 5px; margin-top: 11px; border-radius: 10px; background: #edf0e9; overflow: hidden; }
+    .battery-fill { height: 100%; width: 0; border-radius: inherit; background: var(--green); transition: width .4s ease; }
+    .diagnostics-card { margin-bottom: 18px; padding: 18px 20px 20px; }
+    .diagnostics-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 14px; }
+    .diagnostics-title { margin: 0; font-size: 13px; letter-spacing: -.15px; }
+    .diagnostics-note { color: #929a92; font-size: 10px; }
+    .diagnostics-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 9px; }
+    .diagnostic-item { min-width: 0; padding: 12px 12px 10px; border: 1px solid #edf0eb; border-radius: 11px; background: #fcfdfb; }
+    .diagnostic-label { min-height: 27px; color: #778178; font-size: 10px; line-height: 1.35; }
+    .diagnostic-value { display: block; margin-top: 5px; font-size: 21px; font-weight: 680; letter-spacing: -.7px; }
+    .diagnostic-value.alert { color: #b56236; }
+    .chart-card { padding: 21px 22px 13px; }
+    .chart-head { display: flex; justify-content: space-between; align-items: start; gap: 16px; }
+    .chart-title { margin: 0; font-size: 16px; letter-spacing: -.35px; }
+    .chart-subtitle { margin: 5px 0 0; color: var(--muted); font-size: 11px; }
+    .controls { display: flex; flex-wrap: wrap; justify-content: end; gap: 5px; }
+    .segmented { display: flex; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 9px; background: #fafbf9; }
+    .segmented button { appearance: none; border: 0; border-radius: 6px; background: transparent; padding: 7px 9px; color: #758077; font: inherit; font-size: 10px; cursor: pointer; }
+    .segmented button.active { background: white; color: #234a33; box-shadow: 0 1px 5px #1e33220d; font-weight: 700; }
+    .export-button { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 9px; background: white; padding: 8px 10px; color: #355a40; font-size: 10px; font-weight: 650; text-decoration: none; white-space: nowrap; }
+    .export-button:hover { border-color: #b7c8b7; background: #f7faf6; }
+    .chart-wrap { position: relative; height: 285px; margin-top: 13px; }
+    canvas { display: block; width: 100%; height: 100%; }
+    .chart-empty { position: absolute; inset: 0; display: grid; place-content: center; gap: 5px; color: #818b82; text-align: center; font-size: 12px; pointer-events: none; }
+    .chart-empty strong { color: #4a584d; font-size: 14px; }
+    .chart-empty[hidden] { display: none; }
+    .chart-tooltip { position: absolute; z-index: 2; display: grid; gap: 5px; min-width: 140px; padding: 10px 12px; border: 1px solid #e6ebe3; border-radius: 10px; background: #fff; box-shadow: 0 7px 22px #17241d16; pointer-events: none; }
+    .chart-tooltip[hidden] { display: none; }
+    .tooltip-time { color: #778178; font-size: 10px; }
+    .tooltip-value { color: #263d2c; font-size: 14px; font-weight: 720; }
+    .chart-legend { display: flex; align-items: center; gap: 17px; min-height: 27px; color: #78827a; font-size: 10px; }
+    .legend-item { display: flex; align-items: center; gap: 6px; }
+    .legend-line { width: 14px; height: 3px; border-radius: 4px; background: var(--green); }
+    .foot-card { display: flex; align-items: center; justify-content: space-between; gap: 18px; margin-top: 16px; padding: 15px 19px; }
+    .foot-title { font-size: 12px; font-weight: 700; }
+    .foot-copy { margin-top: 4px; color: var(--muted); font-size: 11px; }
+    .updated { flex: 0 0 auto; color: #879087; font-size: 10px; }
+    .error-banner { display: none; margin-bottom: 17px; padding: 12px 15px; border: 1px solid #f1d4bf; border-radius: 11px; background: #fff7f0; color: #925f39; font-size: 12px; }
+    .error-banner.visible { display: block; }
+    @media (max-width: 1000px) {
+      .diagnostics-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    }
+    @media (max-width: 700px) {
+      .shell { padding: 22px 17px 30px; }
+      header { margin-bottom: 27px; }
+      .topline { align-items: start; flex-direction: column; gap: 13px; }
+      .cards { grid-template-columns: 1fr; gap: 10px; }
+      .card { min-height: 0; padding: 16px 18px; }
+      .card-value { margin-top: 8px; font-size: 30px; }
+      .diagnostics-card { padding: 15px; }
+      .diagnostics-heading { align-items: start; flex-direction: column; gap: 4px; }
+      .diagnostics-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .chart-card { padding: 18px 14px 10px; }
+      .chart-head { flex-direction: column; }
+      .controls { justify-content: start; }
+      .chart-wrap { height: 230px; }
+      .foot-card { align-items: start; flex-direction: column; gap: 10px; }
+    }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <header>
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">↗</div>
+        <div><div class="brand-name">Central de energía</div><div class="brand-caption">Panel de telemetría local</div></div>
+      </div>
+      <div class="system-status"><span id="broker-dot" class="dot"></span><span id="broker-status">Conectando al broker</span></div>
+    </header>
+
+    <section class="topline">
+      <div>
+        <div class="eyebrow">Vista general</div>
+        <h1>Tu energía, en directo.</h1>
+        <p class="intro">Producción solar, consumo y batería en un solo lugar.</p>
+      </div>
+      <div class="demo-badge">Datos simulados · sin conexión a una instalación real</div>
+    </section>
+
+    <div id="error-banner" class="error-banner" role="status">No se puede conectar con el servicio local. Reintentando…</div>
+
+    <section class="cards" aria-label="Últimas mediciones">
+      <article class="card">
+        <div class="card-top"><div class="card-label">Producción solar</div><div class="card-icon" aria-hidden="true">☀</div></div>
+        <div class="card-value"><span id="production-value">—</span><span>kW</span></div>
+        <div class="card-foot"><span id="production-dot" class="dot"></span><span id="production-age">Esperando primera lectura</span></div>
+      </article>
+      <article class="card">
+        <div class="card-top"><div class="card-label">Consumo de la vivienda</div><div class="card-icon" aria-hidden="true">⌂</div></div>
+        <div class="card-value"><span id="consumption-value">—</span><span>kW</span></div>
+        <div class="card-foot"><span id="consumption-dot" class="dot"></span><span id="consumption-age">Esperando primera lectura</span></div>
+      </article>
+      <article class="card">
+        <div class="card-top"><div class="card-label">Nivel de batería</div><div class="card-icon" aria-hidden="true">▰</div></div>
+        <div class="card-value"><span id="battery-value">—</span><span>%</span></div>
+        <div class="battery-track" aria-label="Carga de la batería"><div id="battery-fill" class="battery-fill"></div></div>
+        <div class="card-foot"><span id="battery-dot" class="dot"></span><span id="battery-age">Esperando primera lectura</span></div>
+      </article>
+    </section>
+
+    <section class="diagnostics-card" aria-label="Calidad de la telemetría">
+      <div class="diagnostics-heading"><h2 class="diagnostics-title">Calidad del flujo</h2><span class="diagnostics-note">Contadores desde el último arranque del ingestor</span></div>
+      <div class="diagnostics-grid">
+        <article class="diagnostic-item"><div class="diagnostic-label">Mensajes recibidos</div><strong id="stat-received" class="diagnostic-value">0</strong></article>
+        <article class="diagnostic-item"><div class="diagnostic-label">Guardadas en el histórico</div><strong id="stat-stored" class="diagnostic-value">0</strong></article>
+        <article class="diagnostic-item"><div class="diagnostic-label">Duplicados</div><strong id="stat-duplicates" class="diagnostic-value">0</strong></article>
+        <article class="diagnostic-item"><div id="delayed-label" class="diagnostic-label">Retrasadas</div><strong id="stat-delayed" class="diagnostic-value">0</strong></article>
+        <article class="diagnostic-item"><div class="diagnostic-label">Formato no válido</div><strong id="stat-invalid" class="diagnostic-value">0</strong></article>
+        <article class="diagnostic-item"><div class="diagnostic-label">Errores al guardar</div><strong id="stat-storage-errors" class="diagnostic-value">0</strong></article>
+        <article class="diagnostic-item"><div class="diagnostic-label">Retraso medio</div><strong id="stat-average-delay" class="diagnostic-value">—</strong></article>
+      </div>
+    </section>
+
+    <section class="chart-card" aria-label="Histórico de mediciones">
+      <div class="chart-head">
+        <div><h2 class="chart-title">Histórico</h2><p id="chart-subtitle" class="chart-subtitle">Producción solar · últimos 24 h</p></div>
+        <div class="controls">
+          <a id="export-csv" class="export-button" href="/api/export.csv?metric=production&amp;hours=24" download>↓ CSV</a>
+          <div class="segmented" aria-label="Magnitud del gráfico">
+            <button type="button" class="active" data-metric="production">Producción</button>
+            <button type="button" data-metric="consumption">Consumo</button>
+            <button type="button" data-metric="battery">Batería</button>
+          </div>
+          <div class="segmented" aria-label="Periodo del gráfico">
+            <button type="button" data-hours="1">1 h</button>
+            <button type="button" data-hours="6">6 h</button>
+            <button type="button" class="active" data-hours="24">24 h</button>
+            <button type="button" data-hours="168">7 d</button>
+          </div>
+        </div>
+      </div>
+      <div class="chart-wrap">
+        <canvas id="history-chart" aria-label="Gráfico del histórico" role="img"></canvas>
+        <div id="chart-empty" class="chart-empty"><strong>Esperando mediciones</strong><span>El gráfico aparecerá al recibir los primeros datos.</span></div>
+        <div id="chart-tooltip" class="chart-tooltip" role="tooltip" hidden><span id="tooltip-time" class="tooltip-time"></span><strong id="tooltip-value" class="tooltip-value"></strong></div>
+      </div>
+      <div class="chart-legend"><span class="legend-item"><span id="legend-line" class="legend-line"></span><span id="legend-label">Producción solar (kW)</span></span></div>
+    </section>
+
+    <footer class="foot-card">
+      <div><div class="foot-title">Flujo de telemetría</div><div id="flow-copy" class="foot-copy">El simulador envía datos al broker MQTT y el servicio los guarda en local.</div></div>
+      <div id="last-updated" class="updated">Actualizando…</div>
+    </footer>
+  </main>
+  <script>
+    const metrics = {
+      production: { label: 'Producción solar', unit: 'kW', color: '#2e8b57', valueId: 'production-value' },
+      consumption: { label: 'Consumo de la vivienda', unit: 'kW', color: '#e28d4c', valueId: 'consumption-value' },
+      battery: { label: 'Nivel de batería', unit: '%', color: '#739cda', valueId: 'battery-value' },
+    };
+    let selectedMetric = 'production';
+    let selectedHours = 24;
+    let latestReadings = [];
+    let chartPoints = [];
+
+    function relativeAge(seconds) {
+      if (seconds == null) return 'Esperando primera lectura';
+      if (seconds < 2) return 'Actualizado ahora';
+      if (seconds < 60) return `Actualizado hace ${Math.round(seconds)} s`;
+      return `Actualizado hace ${Math.floor(seconds / 60)} min`;
+    }
+
+    async function updateStatus() {
+      const response = await fetch('/api/status', { cache: 'no-store' });
+      if (!response.ok) throw new Error('No se pudo leer el estado');
+      const status = await response.json();
+      updateDiagnostics(status.ingestion);
+      const brokerDot = document.getElementById('broker-dot');
+      brokerDot.className = `dot ${status.mqtt_connected ? 'online' : 'offline'}`;
+      document.getElementById('broker-status').textContent = status.mqtt_connected ? 'Broker conectado' : 'Broker desconectado';
+      for (const [metric, source] of Object.entries(status.sources)) {
+        const info = metrics[metric];
+        if (source.value != null) {
+          document.getElementById(info.valueId).textContent = Number(source.value).toLocaleString('es-ES', { maximumFractionDigits: 1 });
+          if (metric === 'battery') document.getElementById('battery-fill').style.width = `${Math.max(0, Math.min(100, Number(source.value)))}%`;
+        }
+        const dot = document.getElementById(`${metric}-dot`);
+        dot.className = `dot ${source.online ? 'online' : 'offline'}`;
+        document.getElementById(`${metric}-age`).textContent = relativeAge(source.age_seconds);
+      }
+      const anySourceOnline = Object.values(status.sources).some((source) => source.online);
+      document.getElementById('flow-copy').textContent = anySourceOnline
+        ? `El simulador envía mediciones por MQTT. Se marcan como atrasadas tras ${status.stale_after_seconds} segundos sin datos.`
+        : 'No llegan mediciones recientes. Comprueba el simulador y el broker MQTT.';
+      document.getElementById('last-updated').textContent = `Última consulta · ${new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`;
+    }
+
+    function updateDiagnostics(stats) {
+      const counters = {
+        received: 'stat-received',
+        stored: 'stat-stored',
+        duplicates: 'stat-duplicates',
+        delayed: 'stat-delayed',
+        invalid: 'stat-invalid',
+        storage_errors: 'stat-storage-errors',
+      };
+      for (const [key, elementId] of Object.entries(counters)) {
+        const element = document.getElementById(elementId);
+        const value = Number(stats[key] || 0);
+        element.textContent = value.toLocaleString('es-ES');
+        element.classList.toggle('alert', value > 0 && key !== 'stored' && key !== 'received');
+      }
+      document.getElementById('delayed-label').textContent = `Retrasadas (>${stats.delayed_after_seconds} s)`;
+      document.getElementById('stat-average-delay').textContent = stats.average_delay_seconds == null
+        ? '—'
+        : `${Number(stats.average_delay_seconds).toLocaleString('es-ES', { maximumFractionDigits: 2 })} s`;
+    }
+
+    async function updateChart() {
+      const response = await fetch(`/api/readings?metric=${selectedMetric}&hours=${selectedHours}`, { cache: 'no-store' });
+      if (!response.ok) throw new Error('No se pudo leer el histórico');
+      latestReadings = (await response.json()).readings;
+      drawChart(latestReadings);
+      const info = metrics[selectedMetric];
+      const periodLabel = selectedHours === 168 ? 'últimos 7 días' : `últimos ${selectedHours} h`;
+      document.getElementById('chart-subtitle').textContent = `${info.label} · ${periodLabel}`;
+      document.getElementById('legend-label').textContent = `${info.label} (${info.unit})`;
+      document.getElementById('legend-line').style.background = info.color;
+      document.getElementById('export-csv').href = `/api/export.csv?metric=${selectedMetric}&hours=${selectedHours}`;
+    }
+
+    function drawChart(readings) {
+      const canvas = document.getElementById('history-chart');
+      const empty = document.getElementById('chart-empty');
+      const bounds = canvas.getBoundingClientRect();
+      const ratio = window.devicePixelRatio || 1;
+      canvas.width = Math.max(1, Math.floor(bounds.width * ratio));
+      canvas.height = Math.max(1, Math.floor(bounds.height * ratio));
+      const context = canvas.getContext('2d');
+      context.scale(ratio, ratio);
+      const width = bounds.width;
+      const height = bounds.height;
+      const pad = { top: 16, right: 12, bottom: 30, left: 42 };
+      context.clearRect(0, 0, width, height);
+      if (!readings.length) {
+        chartPoints = [];
+        empty.hidden = false;
+        document.getElementById('chart-tooltip').hidden = true;
+        return;
+      }
+      empty.hidden = true;
+      const values = readings.map((reading) => Number(reading.value));
+      const high = Math.max(...values);
+      const min = 0;
+      const max = selectedMetric === 'battery' ? 100 : Math.max(0.25, high * 1.15);
+      const plotWidth = width - pad.left - pad.right;
+      const plotHeight = height - pad.top - pad.bottom;
+      const info = metrics[selectedMetric];
+      context.font = '10px Inter, system-ui, sans-serif';
+      context.textAlign = 'right';
+      context.textBaseline = 'middle';
+      for (let index = 0; index <= 4; index++) {
+        const y = pad.top + (plotHeight * index) / 4;
+        const value = max - ((max - min) * index) / 4;
+        context.beginPath(); context.moveTo(pad.left, y); context.lineTo(width - pad.right, y);
+        context.strokeStyle = '#edf0eb'; context.lineWidth = 1; context.stroke();
+        context.fillStyle = '#98a198'; context.fillText(`${value.toFixed(selectedMetric === 'battery' ? 0 : 1)} ${info.unit}`, pad.left - 7, y);
+      }
+      const start = Date.now() - selectedHours * 3600000;
+      const end = Date.now();
+      context.textAlign = 'center'; context.textBaseline = 'top'; context.fillStyle = '#98a198';
+      for (let index = 0; index <= 4; index++) {
+        const x = pad.left + (plotWidth * index) / 4;
+        const date = new Date(start + ((end - start) * index) / 4);
+        const label = selectedHours <= 6
+          ? date.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })
+          : date.toLocaleDateString('es-ES', { day: '2-digit', month: 'short' });
+        context.fillText(label, x, height - pad.bottom + 11);
+      }
+      const coords = readings.map((reading) => {
+        const time = new Date(reading.timestamp).getTime();
+        const x = pad.left + Math.max(0, Math.min(1, (time - start) / (end - start))) * plotWidth;
+        const y = pad.top + (1 - (Number(reading.value) - min) / (max - min)) * plotHeight;
+        return { x, y };
+      });
+      chartPoints = coords.map((point, index) => ({ ...point, reading: readings[index] }));
+      context.beginPath();
+      coords.forEach((point, index) => index ? context.lineTo(point.x, point.y) : context.moveTo(point.x, point.y));
+      context.strokeStyle = info.color; context.lineWidth = 2.4; context.lineJoin = 'round'; context.lineCap = 'round'; context.stroke();
+      const last = coords[coords.length - 1];
+      context.beginPath(); context.arc(last.x, last.y, 4, 0, Math.PI * 2); context.fillStyle = info.color; context.fill();
+      context.beginPath(); context.arc(last.x, last.y, 7, 0, Math.PI * 2); context.strokeStyle = `${info.color}33`; context.lineWidth = 3; context.stroke();
+    }
+
+    let refreshInProgress = false;
+    let refreshRequested = false;
+    async function refresh() {
+      if (refreshInProgress) { refreshRequested = true; return; }
+      refreshInProgress = true;
+      try {
+        document.getElementById('error-banner').classList.remove('visible');
+        await updateStatus();
+        await updateChart();
+      } catch (error) {
+        document.getElementById('error-banner').classList.add('visible');
+      } finally {
+        refreshInProgress = false;
+        if (refreshRequested) {
+          refreshRequested = false;
+          refresh();
+        }
+      }
+    }
+
+    document.querySelectorAll('[data-metric]').forEach((button) => button.addEventListener('click', () => {
+      selectedMetric = button.dataset.metric;
+      document.querySelectorAll('[data-metric]').forEach((item) => item.classList.toggle('active', item === button));
+      refresh();
+    }));
+    document.querySelectorAll('[data-hours]').forEach((button) => button.addEventListener('click', () => {
+      selectedHours = Number(button.dataset.hours);
+      document.querySelectorAll('[data-hours]').forEach((item) => item.classList.toggle('active', item === button));
+      refresh();
+    }));
+    window.addEventListener('resize', () => drawChart(latestReadings));
+    const historyCanvas = document.getElementById('history-chart');
+    const chartTooltip = document.getElementById('chart-tooltip');
+    historyCanvas.addEventListener('pointermove', (event) => {
+      if (!chartPoints.length) return;
+      const bounds = historyCanvas.getBoundingClientRect();
+      const pointerX = event.clientX - bounds.left;
+      let nearest = chartPoints[0];
+      for (const point of chartPoints) {
+        if (Math.abs(point.x - pointerX) < Math.abs(nearest.x - pointerX)) nearest = point;
+      }
+      if (Math.abs(nearest.x - pointerX) > 24) { chartTooltip.hidden = true; return; }
+      const info = metrics[selectedMetric];
+      const timestamp = new Date(nearest.reading.timestamp);
+      document.getElementById('tooltip-time').textContent = timestamp.toLocaleString('es-ES', {
+        day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit',
+      });
+      document.getElementById('tooltip-value').textContent = `${Number(nearest.reading.value).toLocaleString('es-ES', { maximumFractionDigits: 2 })} ${info.unit}`;
+      chartTooltip.style.left = `${Math.max(8, Math.min(bounds.width - 155, nearest.x + 12))}px`;
+      chartTooltip.style.top = `${Math.max(8, nearest.y - 54)}px`;
+      chartTooltip.hidden = false;
+    });
+    historyCanvas.addEventListener('pointerleave', () => { chartTooltip.hidden = true; });
+    refresh();
+    window.setInterval(refresh, 3000);
+  </script>
+</body>
+</html>
