@@ -19,12 +19,24 @@ services:
       STALE_AFTER_SECONDS: "20"
       DELAYED_AFTER_SECONDS: "5"
       FUTURE_TOLERANCE_SECONDS: "5"
+      SIMULATOR_TIMEZONE: "${SIMULATOR_TIMEZONE:-Europe/Madrid}"
+      SIMULATOR_DUPLICATE_EVERY: "${SIMULATOR_DUPLICATE_EVERY:-0}"
+      SIMULATOR_DELAY_EVERY: "${SIMULATOR_DELAY_EVERY:-0}"
+      SIMULATOR_DELAY_SECONDS: "${SIMULATOR_DELAY_SECONDS:-8}"
+      SIMULATOR_INVALID_EVERY: "${SIMULATOR_INVALID_EVERY:-0}"
+      SIMULATOR_INVALID_KIND: "${SIMULATOR_INVALID_KIND:-unit}"
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
       - energy-data:/data
     depends_on:
       - broker
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2).read()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
   simulator:
     build: .
@@ -34,12 +46,22 @@ services:
       MQTT_HOST: broker
       MQTT_PORT: "1883"
       SIMULATOR_INTERVAL_SECONDS: "${SIMULATOR_INTERVAL_SECONDS:-3}"
+      SIMULATOR_TIMEZONE: "${SIMULATOR_TIMEZONE:-Europe/Madrid}"
+      BATTERY_CAPACITY_KWH: "${BATTERY_CAPACITY_KWH:-15}"
+      BATTERY_CHARGE_EFFICIENCY: "${BATTERY_CHARGE_EFFICIENCY:-0.95}"
+      BATTERY_DISCHARGE_EFFICIENCY: "${BATTERY_DISCHARGE_EFFICIENCY:-0.95}"
+      SIMULATOR_STATE_PATH: /state/battery.json
       SIMULATOR_DUPLICATE_EVERY: "${SIMULATOR_DUPLICATE_EVERY:-0}"
       SIMULATOR_DELAY_EVERY: "${SIMULATOR_DELAY_EVERY:-0}"
       SIMULATOR_DELAY_SECONDS: "${SIMULATOR_DELAY_SECONDS:-8}"
+      SIMULATOR_INVALID_EVERY: "${SIMULATOR_INVALID_EVERY:-0}"
+      SIMULATOR_INVALID_KIND: "${SIMULATOR_INVALID_KIND:-unit}"
     depends_on:
       - broker
+    volumes:
+      - simulator-data:/state
 
 volumes:
   energy-data:
   mosquitto-data:
+  simulator-data:

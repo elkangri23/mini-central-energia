@@ -9,10 +9,11 @@ import math
 import os
 import sqlite3
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+from zoneinfo import ZoneInfo
 
 import paho.mqtt.client as mqtt
 from paho.mqtt.enums import CallbackAPIVersion
@@ -25,11 +26,27 @@ MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
 STALE_AFTER_SECONDS = int(os.getenv("STALE_AFTER_SECONDS", "20"))
 DELAYED_AFTER_SECONDS = float(os.getenv("DELAYED_AFTER_SECONDS", "5"))
 FUTURE_TOLERANCE_SECONDS = float(os.getenv("FUTURE_TOLERANCE_SECONDS", "5"))
+ENERGY_WINDOW_HOURS = 24
+MAX_ENERGY_GAP_SECONDS = 120
+ENERGY_TIMEZONE = ZoneInfo(os.getenv("SIMULATOR_TIMEZONE", "Europe/Madrid"))
 METRICS = {
     "production": {"label": "Producción solar", "unit": "kW", "topic": "energy/production", "min": 0, "max": 30},
     "consumption": {"label": "Consumo de la vivienda", "unit": "kW", "topic": "energy/consumption", "min": 0, "max": 30},
     "battery": {"label": "Batería", "unit": "%", "topic": "energy/battery", "min": 0, "max": 100},
 }
+DERIVED_METRICS = {"balance": {"label": "Balance producción-consumo", "unit": "kW"}}
+HISTORICAL_METRICS = {**METRICS, **DERIVED_METRICS}
+SIMULATOR_CONTROL_TOPIC = "energy/control/simulator"
+SIMULATOR_CONTROL = {
+    "paused": False,
+    "duplicate_every": max(0, int(os.getenv("SIMULATOR_DUPLICATE_EVERY", "0"))),
+    "delay_every": max(0, int(os.getenv("SIMULATOR_DELAY_EVERY", "0"))),
+    "delay_seconds": max(0.0, float(os.getenv("SIMULATOR_DELAY_SECONDS", "8"))),
+    "invalid_every": max(0, int(os.getenv("SIMULATOR_INVALID_EVERY", "0"))),
+    "invalid_kind": os.getenv("SIMULATOR_INVALID_KIND", "unit"),
+}
+_simulator_control_lock = threading.Lock()
+_mqtt_client = None
 _mqtt_connected = False
 _mqtt_lock = threading.Lock()
 
@@ -111,6 +128,32 @@ def initialize_database() -> None:
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_readings_metric_time ON readings(metric, timestamp)"
         )
+        connection.execute(
+            """CREATE TABLE IF NOT EXISTS app_settings (
+                setting_key TEXT PRIMARY KEY,
+                setting_value TEXT NOT NULL
+            )"""
+        )
+        saved = connection.execute(
+            "SELECT setting_value FROM app_settings WHERE setting_key = 'simulator_control'"
+        ).fetchone()
+    if saved is not None:
+        try:
+            config = DashboardHandler.apply_simulator_config(json.loads(saved["setting_value"]))
+            with _simulator_control_lock:
+                SIMULATOR_CONTROL.update(config)
+            print("Ingestor: configuración del simulador recuperada de SQLite", flush=True)
+        except (json.JSONDecodeError, TypeError, ValueError, OverflowError) as error:
+            print(f"Ingestor: configuración guardada no válida ({error}); se usarán los valores iniciales", flush=True)
+
+
+def persist_simulator_config(config: dict) -> None:
+    with connect_database() as connection:
+        connection.execute(
+            """INSERT INTO app_settings(setting_key, setting_value) VALUES('simulator_control', ?)
+               ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value""",
+            (json.dumps(config),),
+        )
 
 
 def normalize_timestamp(value: object) -> str:
@@ -171,6 +214,11 @@ def mqtt_on_connect(client, userdata, flags, reason_code, properties) -> None:
         return
     print("MQTT: conectado al broker", flush=True)
     client.subscribe("energy/+", qos=1)
+    with _simulator_control_lock:
+        control = dict(SIMULATOR_CONTROL)
+    publish_info = client.publish(SIMULATOR_CONTROL_TOPIC, json.dumps(control), qos=1, retain=True)
+    if publish_info.rc != mqtt.MQTT_ERR_SUCCESS:
+        print(f"MQTT: no se pudo publicar la configuración del simulador ({publish_info.rc})", flush=True)
 
 
 def mqtt_on_disconnect(client, userdata, disconnect_flags, reason_code, properties) -> None:
@@ -178,6 +226,14 @@ def mqtt_on_disconnect(client, userdata, disconnect_flags, reason_code, properti
     with _mqtt_lock:
         _mqtt_connected = False
     print(f"MQTT: conexión interrumpida ({reason_code})", flush=True)
+
+
+def acknowledge_message(client, message) -> None:
+    if message.qos < 1:
+        return
+    result = client.ack(message.mid, message.qos)
+    if result != mqtt.MQTT_ERR_SUCCESS:
+        print(f"MQTT: no se pudo confirmar el mensaje {message.mid} ({result})", flush=True)
 
 
 def mqtt_on_message(client, userdata, message) -> None:
@@ -188,33 +244,50 @@ def mqtt_on_message(client, userdata, message) -> None:
             INGESTION_STATS.message_stored(delay_seconds)
         else:
             INGESTION_STATS.message_duplicated(delay_seconds)
-    except sqlite3.Error as error:
+        acknowledge_message(client, message)
+    except (sqlite3.Error, OSError) as error:
         INGESTION_STATS.storage_error()
         print(f"MQTT: error al guardar {message.topic}: {error}", flush=True)
     except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError, OverflowError) as error:
         INGESTION_STATS.message_invalid()
         print(f"MQTT: lectura descartada en {message.topic}: {error}", flush=True)
+        acknowledge_message(client, message)
 
 
 def query_readings(metric: str, hours: int, limit: int) -> list[dict]:
     # All stored timestamps are canonical UTC strings, so the ISO comparison sorts correctly.
     cutoff = datetime.fromtimestamp(datetime.now(timezone.utc).timestamp() - hours * 3600, timezone.utc)
     cutoff_iso = cutoff.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    if metric == "balance":
+        raw_query = """SELECT 'balance:' || p.timestamp AS event_id, 'balance' AS metric,
+                            p.value - c.value AS value, 'kW' AS unit, 'derived' AS source,
+                            p.timestamp AS timestamp
+                     FROM (
+                       SELECT timestamp, AVG(value) AS value FROM readings
+                       WHERE metric = 'production' AND timestamp >= ? GROUP BY timestamp
+                     ) AS p
+                     JOIN (
+                       SELECT timestamp, AVG(value) AS value FROM readings
+                       WHERE metric = 'consumption' AND timestamp >= ? GROUP BY timestamp
+                     ) AS c ON c.timestamp = p.timestamp"""
+        raw_params = (cutoff_iso, cutoff_iso)
+    else:
+        raw_query = """SELECT event_id, metric, value, unit, source, timestamp
+                     FROM readings WHERE metric = ? AND timestamp >= ?"""
+        raw_params = (metric, cutoff_iso)
     with connect_database() as connection:
         if limit <= 1:
             rows = connection.execute(
-                """SELECT event_id, metric, value, unit, source, timestamp FROM readings
-                   WHERE metric = ? AND timestamp >= ? ORDER BY timestamp DESC, event_id DESC LIMIT 1""",
-                (metric, cutoff_iso),
+                f"SELECT * FROM ({raw_query}) ORDER BY timestamp DESC, event_id DESC LIMIT 1",
+                raw_params,
             ).fetchall()
         else:
             rows = connection.execute(
-                """WITH numbered AS (
+                f"""WITH raw AS ({raw_query}), numbered AS (
                      SELECT event_id, metric, value, unit, source, timestamp,
                             ROW_NUMBER() OVER (ORDER BY timestamp ASC, event_id ASC) AS sequence,
                             COUNT(*) OVER () AS total
-                     FROM readings
-                     WHERE metric = ? AND timestamp >= ?
+                     FROM raw
                    ), bucketed AS (
                      SELECT event_id, metric, value, unit, source, timestamp, sequence,
                             ROW_NUMBER() OVER (
@@ -229,9 +302,173 @@ def query_readings(metric: str, hours: int, limit: int) -> list[dict]:
                    SELECT event_id, metric, value, unit, source, timestamp FROM bucketed
                    WHERE bucket_position = 1
                    ORDER BY timestamp ASC, event_id ASC""",
-                (metric, cutoff_iso, limit, limit),
+                (*raw_params, limit, limit),
             ).fetchall()
     return [dict(row) for row in rows]
+
+
+def calculate_energy(metric: str) -> dict:
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(hours=ENERGY_WINDOW_HOURS)
+    query_start = cutoff - timedelta(seconds=MAX_ENERGY_GAP_SECONDS)
+    query_start_iso = query_start.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    now_iso = now.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    with connect_database() as connection:
+        if metric == "balance":
+            rows = connection.execute(
+                """SELECT p.timestamp, p.value - c.value AS value
+                   FROM (
+                     SELECT timestamp, AVG(value) AS value FROM readings
+                     WHERE metric = 'production' AND timestamp >= ? AND timestamp <= ? GROUP BY timestamp
+                   ) AS p
+                   JOIN (
+                     SELECT timestamp, AVG(value) AS value FROM readings
+                     WHERE metric = 'consumption' AND timestamp >= ? AND timestamp <= ? GROUP BY timestamp
+                   ) AS c ON c.timestamp = p.timestamp
+                   ORDER BY p.timestamp ASC""",
+                (query_start_iso, now_iso, query_start_iso, now_iso),
+            ).fetchall()
+        else:
+            rows = connection.execute(
+                """SELECT timestamp, value FROM readings
+                   WHERE metric = ? AND timestamp >= ? AND timestamp <= ? ORDER BY timestamp ASC""",
+                (metric, query_start_iso, now_iso),
+            ).fetchall()
+
+    energy_kwh = 0.0
+    covered_seconds = 0.0
+    previous = None
+    for row in rows:
+        current_time = datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00"))
+        current_value = float(row["value"])
+        if previous is not None:
+            previous_time, previous_value = previous
+            interval = (current_time - previous_time).total_seconds()
+            if 0 < interval <= MAX_ENERGY_GAP_SECONDS:
+                segment_start = max(previous_time, cutoff)
+                segment_end = min(current_time, now)
+                segment_duration = (segment_end - segment_start).total_seconds()
+                if segment_duration > 0:
+                    start_ratio = (segment_start - previous_time).total_seconds() / interval
+                    end_ratio = (segment_end - previous_time).total_seconds() / interval
+                    start_value = previous_value + (current_value - previous_value) * start_ratio
+                    end_value = previous_value + (current_value - previous_value) * end_ratio
+                    energy_kwh += (start_value + end_value) * 0.5 * segment_duration / 3600
+                    covered_seconds += segment_duration
+        previous = (current_time, current_value)
+
+    coverage = min(100.0, covered_seconds * 100 / (ENERGY_WINDOW_HOURS * 3600))
+    return {
+        "kwh": round(energy_kwh, 3) if covered_seconds else None,
+        "coverage_percent": round(coverage, 1),
+        "covered_minutes": round(covered_seconds / 60, 1),
+        "reading_count": len(rows),
+        "max_gap_seconds": MAX_ENERGY_GAP_SECONDS,
+    }
+
+
+def calculate_daily_energy(days: int = 7) -> dict:
+    now = datetime.now(ENERGY_TIMEZONE)
+    today = now.date()
+    local_days = [today - timedelta(days=offset) for offset in reversed(range(days))]
+    buckets = []
+    for day in local_days:
+        start = datetime.combine(day, datetime.min.time(), ENERGY_TIMEZONE)
+        end = min(datetime.combine(day + timedelta(days=1), datetime.min.time(), ENERGY_TIMEZONE), now)
+        start_utc = start.astimezone(timezone.utc)
+        end_utc = end.astimezone(timezone.utc)
+        buckets.append({
+            "date": day.isoformat(),
+            "start": start_utc,
+            "end": end_utc,
+            "duration_seconds": max(0.0, (end_utc - start_utc).total_seconds()),
+        })
+
+    query_start = buckets[0]["start"] - timedelta(seconds=MAX_ENERGY_GAP_SECONDS)
+    query_end = now.astimezone(timezone.utc)
+    query_start_iso = query_start.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    query_end_iso = query_end.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    readings_by_metric = {}
+    with connect_database() as connection:
+        for metric in ("production", "consumption", "balance"):
+            if metric == "balance":
+                rows = connection.execute(
+                    """SELECT p.timestamp, p.value - c.value AS value
+                       FROM (
+                         SELECT timestamp, AVG(value) AS value FROM readings
+                         WHERE metric = 'production' AND timestamp >= ? AND timestamp <= ? GROUP BY timestamp
+                       ) AS p
+                       JOIN (
+                         SELECT timestamp, AVG(value) AS value FROM readings
+                         WHERE metric = 'consumption' AND timestamp >= ? AND timestamp <= ? GROUP BY timestamp
+                       ) AS c ON c.timestamp = p.timestamp
+                       ORDER BY p.timestamp ASC""",
+                    (query_start_iso, query_end_iso, query_start_iso, query_end_iso),
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    """SELECT timestamp, value FROM readings
+                       WHERE metric = ? AND timestamp >= ? AND timestamp <= ? ORDER BY timestamp ASC""",
+                    (metric, query_start_iso, query_end_iso),
+                ).fetchall()
+            readings_by_metric[metric] = rows
+
+    result = []
+    for bucket in buckets:
+        result.append({
+            "date": bucket["date"],
+            "duration_hours": round(bucket["duration_seconds"] / 3600, 2),
+            "series": {
+                metric: {"kwh": None, "coverage_percent": 0.0, "covered_minutes": 0.0}
+                for metric in ("production", "consumption", "balance")
+            },
+        })
+
+    for metric, rows in readings_by_metric.items():
+        totals = [{"energy_kwh": 0.0, "covered_seconds": 0.0} for _ in buckets]
+        bucket_index = 0
+        previous = None
+        for row in rows:
+            current_time = datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00"))
+            current_value = float(row["value"])
+            if previous is not None:
+                previous_time, previous_value = previous
+                interval = (current_time - previous_time).total_seconds()
+                if 0 < interval <= MAX_ENERGY_GAP_SECONDS:
+                    segment_start = max(previous_time, buckets[0]["start"])
+                    segment_end = min(current_time, query_end)
+                    while bucket_index < len(buckets) and buckets[bucket_index]["end"] <= segment_start:
+                        bucket_index += 1
+                    index = bucket_index
+                    while index < len(buckets) and buckets[index]["start"] < segment_end:
+                        clipped_start = max(segment_start, buckets[index]["start"])
+                        clipped_end = min(segment_end, buckets[index]["end"])
+                        duration = (clipped_end - clipped_start).total_seconds()
+                        if duration > 0:
+                            start_ratio = (clipped_start - previous_time).total_seconds() / interval
+                            end_ratio = (clipped_end - previous_time).total_seconds() / interval
+                            start_value = previous_value + (current_value - previous_value) * start_ratio
+                            end_value = previous_value + (current_value - previous_value) * end_ratio
+                            totals[index]["energy_kwh"] += (start_value + end_value) * 0.5 * duration / 3600
+                            totals[index]["covered_seconds"] += duration
+                        if buckets[index]["end"] <= segment_end:
+                            index += 1
+                        else:
+                            break
+                    bucket_index = min(index, len(buckets) - 1)
+            previous = (current_time, current_value)
+
+        for index, total in enumerate(totals):
+            duration_seconds = total["covered_seconds"]
+            window_seconds = buckets[index]["duration_seconds"]
+            coverage = min(100.0, duration_seconds * 100 / window_seconds) if window_seconds else 0.0
+            result[index]["series"][metric] = {
+                "kwh": round(total["energy_kwh"], 3) if duration_seconds else None,
+                "coverage_percent": round(coverage, 1),
+                "covered_minutes": round(duration_seconds / 60, 1),
+            }
+
+    return {"timezone": str(ENERGY_TIMEZONE), "days": result, "max_gap_seconds": MAX_ENERGY_GAP_SECONDS}
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
@@ -246,16 +483,121 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
-        if parsed.path == "/api/status":
+        if parsed.path == "/healthz":
+            self.health_payload()
+        elif parsed.path == "/api/simulator/config":
+            self.send_json(self.simulator_config_payload())
+        elif parsed.path == "/api/status":
             self.send_json(self.status_payload())
         elif parsed.path == "/api/readings":
             self.readings_payload(parse_qs(parsed.query))
         elif parsed.path == "/api/export.csv":
             self.export_csv(parse_qs(parsed.query))
+        elif parsed.path == "/api/energy":
+            self.send_json(self.energy_payload())
+        elif parsed.path == "/api/energy/daily":
+            self.daily_energy_payload(parse_qs(parsed.query))
         elif parsed.path == "/" or parsed.path == "/index.html":
             self.serve_index()
         else:
             self.send_json({"error": "No encontrado"}, 404)
+
+    def do_POST(self) -> None:
+        parsed = urlparse(self.path)
+        if parsed.path != "/api/simulator/config":
+            self.send_json({"error": "No encontrado"}, 404)
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            self.send_json({"error": "Content-Length no válido"}, 400)
+            return
+        if length <= 0 or length > 4096:
+            self.send_json({"error": "El cuerpo debe tener entre 1 y 4096 bytes"}, 400)
+            return
+        try:
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            config = self.apply_simulator_config(payload)
+        except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError) as error:
+            self.send_json({"error": str(error)}, 400)
+            return
+        try:
+            persist_simulator_config(config)
+        except (sqlite3.Error, OSError) as error:
+            self.send_json({"error": f"No se pudo guardar la configuración ({error})"}, 503)
+            return
+        with _simulator_control_lock:
+            SIMULATOR_CONTROL.update(config)
+        with _mqtt_lock:
+            connected = _mqtt_connected
+        applied = False
+        publish_error = None
+        if connected and _mqtt_client is not None:
+            publish_info = _mqtt_client.publish(SIMULATOR_CONTROL_TOPIC, json.dumps(config), qos=1, retain=True)
+            applied = publish_info.rc == mqtt.MQTT_ERR_SUCCESS
+            if not applied:
+                publish_error = f"No se pudo publicar todavía ({publish_info.rc}); se enviará al reconectar"
+        else:
+            publish_error = "Se enviará al reconectar el broker MQTT"
+        self.send_json({"ok": True, "applied": applied, "config": config, "message": publish_error}, 202)
+
+    def simulator_config_payload(self) -> dict:
+        with _simulator_control_lock:
+            config = dict(SIMULATOR_CONTROL)
+        with _mqtt_lock:
+            config["mqtt_connected"] = _mqtt_connected
+        return config
+
+    @staticmethod
+    def apply_simulator_config(payload: object) -> dict:
+        if not isinstance(payload, dict):
+            raise ValueError("El cuerpo debe ser un objeto JSON")
+        allowed = {"paused", "duplicate_every", "delay_every", "delay_seconds", "invalid_every", "invalid_kind"}
+        unknown = set(payload) - allowed
+        if unknown:
+            raise ValueError(f"Parámetros desconocidos: {', '.join(sorted(unknown))}")
+        if not payload:
+            raise ValueError("Indica al menos un parámetro")
+        validated = {}
+        for key in ("duplicate_every", "delay_every", "invalid_every"):
+            if key in payload:
+                value = payload[key]
+                if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 10000:
+                    raise ValueError(f"{key} debe ser un entero entre 0 y 10000")
+                validated[key] = value
+        if "invalid_kind" in payload:
+            value = payload["invalid_kind"]
+            if value not in ("unit", "range"):
+                raise ValueError("invalid_kind debe ser 'unit' o 'range'")
+            validated["invalid_kind"] = value
+        if "delay_seconds" in payload:
+            value = payload["delay_seconds"]
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 <= value <= 300:
+                raise ValueError("delay_seconds debe estar entre 0 y 300")
+            validated["delay_seconds"] = float(value)
+        if "paused" in payload:
+            if not isinstance(payload["paused"], bool):
+                raise ValueError("paused debe ser true o false")
+            validated["paused"] = payload["paused"]
+        with _simulator_control_lock:
+            config = dict(SIMULATOR_CONTROL)
+        config.update(validated)
+        return config
+
+    def health_payload(self) -> None:
+        try:
+            with connect_database() as connection:
+                connection.execute("SELECT 1").fetchone()
+        except (sqlite3.Error, OSError) as error:
+            self.send_json({"status": "unhealthy", "database": "unavailable", "detail": str(error)}, 503)
+            return
+        with _mqtt_lock:
+            broker_connected = _mqtt_connected
+        self.send_json({
+            "status": "ok",
+            "database": "ok",
+            "mqtt_connected": broker_connected,
+        })
 
     def status_payload(self) -> dict:
         now = datetime.now(timezone.utc)
@@ -287,18 +629,42 @@ class DashboardHandler(BaseHTTPRequestHandler):
             }
         with _mqtt_lock:
             connected = _mqtt_connected
+        with _simulator_control_lock:
+            simulator_paused = SIMULATOR_CONTROL["paused"]
         return {
             "mqtt_connected": connected,
+            "simulator_paused": simulator_paused,
             "sources": sources,
             "ingestion": INGESTION_STATS.snapshot(),
             "stale_after_seconds": STALE_AFTER_SECONDS,
             "server_time": now.isoformat(timespec="seconds").replace("+00:00", "Z"),
         }
 
+    def energy_payload(self) -> dict:
+        return {
+            "window_hours": ENERGY_WINDOW_HOURS,
+            "window_end": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+            "series": {
+                metric: calculate_energy(metric)
+                for metric in ("production", "consumption", "balance")
+            },
+        }
+
+    def daily_energy_payload(self, query: dict) -> None:
+        try:
+            days = int(query.get("days", ["7"])[0])
+        except ValueError:
+            self.send_json({"error": "days debe ser un número entero"}, 400)
+            return
+        if not 1 <= days <= 31:
+            self.send_json({"error": "days debe estar entre 1 y 31"}, 400)
+            return
+        self.send_json(calculate_daily_energy(days))
+
     def readings_payload(self, query: dict) -> None:
         metric = query.get("metric", [""])[0]
-        if metric not in METRICS:
-            self.send_json({"error": "Métrica no válida", "metrics": list(METRICS)}, 400)
+        if metric not in HISTORICAL_METRICS:
+            self.send_json({"error": "Métrica no válida", "metrics": list(HISTORICAL_METRICS)}, 400)
             return
         try:
             hours = min(24 * 7, max(1, int(query.get("hours", ["24"])[0])))
@@ -314,8 +680,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def export_csv(self, query: dict) -> None:
         metric = query.get("metric", [""])[0]
-        if metric not in METRICS:
-            self.send_json({"error": "Métrica no válida", "metrics": list(METRICS)}, 400)
+        if metric not in HISTORICAL_METRICS:
+            self.send_json({"error": "Métrica no válida", "metrics": list(HISTORICAL_METRICS)}, 400)
             return
         try:
             hours = min(24 * 7, max(1, int(query.get("hours", ["24"])[0])))
@@ -323,28 +689,70 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.send_json({"error": "hours debe ser un número entero"}, 400)
             return
 
-        output = io.StringIO(newline="")
-        writer = csv.writer(output, delimiter=";", lineterminator="\r\n")
-        writer.writerow(["Identificador", "Magnitud", "Valor", "Unidad", "Origen", "Fecha y hora (UTC)"])
-        # A week at the simulator's three-second interval is about 202,000 readings per metric.
-        for reading in query_readings(metric, hours, 500000):
-            writer.writerow([
-                self.csv_safe_text(reading["event_id"]),
-                METRICS[metric]["label"],
-                str(reading["value"]).replace(".", ","),
-                reading["unit"],
-                self.csv_safe_text(reading["source"]),
-                reading["timestamp"],
-            ])
-        body = ("\ufeff" + output.getvalue()).encode("utf-8")
         filename = f"historico-{metric}-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}Z.csv"
         self.send_response(200)
         self.send_header("Content-Type", "text/csv; charset=utf-8")
         self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
-        self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
         self.end_headers()
-        self.wfile.write(body)
+        chunks = self.csv_chunks(metric, hours)
+        try:
+            for chunk in chunks:
+                self.wfile.write(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            chunks.close()
+
+    def csv_chunks(self, metric: str, hours: int):
+        cutoff = datetime.fromtimestamp(datetime.now(timezone.utc).timestamp() - hours * 3600, timezone.utc)
+        cutoff_iso = cutoff.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        connection = connect_database()
+        try:
+            output = io.StringIO(newline="")
+            writer = csv.writer(output, delimiter=";", lineterminator="\r\n")
+            writer.writerow(["Identificador", "Magnitud", "Valor", "Unidad", "Origen", "Fecha y hora (UTC)"])
+            yield ("\ufeff" + output.getvalue()).encode("utf-8")
+            output.seek(0)
+            output.truncate(0)
+            if metric == "balance":
+                cursor = connection.execute(
+                    """WITH production AS (
+                         SELECT timestamp, AVG(value) AS value FROM readings
+                         WHERE metric = 'production' AND timestamp >= ? GROUP BY timestamp
+                       ), consumption AS (
+                         SELECT timestamp, AVG(value) AS value FROM readings
+                         WHERE metric = 'consumption' AND timestamp >= ? GROUP BY timestamp
+                       )
+                       SELECT 'balance:' || p.timestamp AS event_id,
+                              p.value - c.value AS value, 'kW' AS unit, 'derived' AS source,
+                              p.timestamp AS timestamp
+                       FROM production AS p JOIN consumption AS c ON c.timestamp = p.timestamp
+                       ORDER BY p.timestamp ASC, event_id ASC""",
+                    (cutoff_iso, cutoff_iso),
+                )
+            else:
+                cursor = connection.execute(
+                    """SELECT event_id, value, unit, source, timestamp FROM readings
+                       WHERE metric = ? AND timestamp >= ? ORDER BY timestamp ASC, event_id ASC""",
+                    (metric, cutoff_iso),
+                )
+            while rows := cursor.fetchmany(500):
+                for reading in rows:
+                    writer.writerow([
+                        self.csv_safe_text(reading["event_id"]),
+                        HISTORICAL_METRICS[metric]["label"],
+                        str(reading["value"]).replace(".", ","),
+                        reading["unit"],
+                        self.csv_safe_text(reading["source"]),
+                        reading["timestamp"],
+                    ])
+                yield output.getvalue().encode("utf-8")
+                output.seek(0)
+                output.truncate(0)
+        finally:
+            connection.close()
 
     @staticmethod
     def csv_safe_text(value: str) -> str:
@@ -365,8 +773,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
+    global _mqtt_client
     initialize_database()
-    client = mqtt.Client(CallbackAPIVersion.VERSION2, client_id="central-energia-ingestor")
+    client = mqtt.Client(
+        CallbackAPIVersion.VERSION2,
+        client_id="central-energia-ingestor",
+        clean_session=False,
+        manual_ack=True,
+    )
+    _mqtt_client = client
     client.on_connect = mqtt_on_connect
     client.on_disconnect = mqtt_on_disconnect
     client.on_message = mqtt_on_message
