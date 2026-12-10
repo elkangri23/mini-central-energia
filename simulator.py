@@ -20,7 +20,7 @@ from paho.mqtt.enums import CallbackAPIVersion
 MQTT_HOST = os.getenv("MQTT_HOST", "localhost")
 MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
 INTERVAL = max(1, float(os.getenv("SIMULATOR_INTERVAL_SECONDS", "3")))
-BATTERY_CAPACITY_KWH = max(0.1, float(os.getenv("BATTERY_CAPACITY_KWH", "15")))
+BATTERY_CAPACITY_KWH = min(1000.0, max(0.1, float(os.getenv("BATTERY_CAPACITY_KWH", "15"))))
 BATTERY_CHARGE_EFFICIENCY = min(1.0, max(0.1, float(os.getenv("BATTERY_CHARGE_EFFICIENCY", "0.95"))))
 BATTERY_DISCHARGE_EFFICIENCY = min(1.0, max(0.1, float(os.getenv("BATTERY_DISCHARGE_EFFICIENCY", "0.95"))))
 DUPLICATE_EVERY = max(0, int(os.getenv("SIMULATOR_DUPLICATE_EVERY", "0")))
@@ -43,6 +43,9 @@ connected = False
 control_lock = threading.Lock()
 control = {
     "paused": False,
+    "battery_capacity_kwh": BATTERY_CAPACITY_KWH,
+    "battery_charge_efficiency": BATTERY_CHARGE_EFFICIENCY,
+    "battery_discharge_efficiency": BATTERY_DISCHARGE_EFFICIENCY,
     "duplicate_every": DUPLICATE_EVERY,
     "delay_every": DELAY_EVERY,
     "delay_seconds": DELAY_SECONDS,
@@ -70,6 +73,9 @@ def on_message(client, userdata, message) -> None:
         if not isinstance(payload, dict):
             raise ValueError("la configuración debe ser un objeto")
         paused = payload.get("paused")
+        battery_capacity_kwh = payload.get("battery_capacity_kwh", control["battery_capacity_kwh"])
+        battery_charge_efficiency = payload.get("battery_charge_efficiency", control["battery_charge_efficiency"])
+        battery_discharge_efficiency = payload.get("battery_discharge_efficiency", control["battery_discharge_efficiency"])
         duplicate_every = payload.get("duplicate_every")
         delay_every = payload.get("delay_every")
         delay_seconds = payload.get("delay_seconds")
@@ -80,6 +86,12 @@ def on_message(client, userdata, message) -> None:
         latitude = payload.get("latitude", control["latitude"])
         if not isinstance(paused, bool):
             raise ValueError("paused no es booleano")
+        if isinstance(battery_capacity_kwh, bool) or not isinstance(battery_capacity_kwh, (int, float)) or not math.isfinite(battery_capacity_kwh) or not 0.1 <= battery_capacity_kwh <= 1000:
+            raise ValueError("battery_capacity_kwh fuera de rango")
+        if isinstance(battery_charge_efficiency, bool) or not isinstance(battery_charge_efficiency, (int, float)) or not math.isfinite(battery_charge_efficiency) or not 0.1 <= battery_charge_efficiency <= 1:
+            raise ValueError("battery_charge_efficiency fuera de rango")
+        if isinstance(battery_discharge_efficiency, bool) or not isinstance(battery_discharge_efficiency, (int, float)) or not math.isfinite(battery_discharge_efficiency) or not 0.1 <= battery_discharge_efficiency <= 1:
+            raise ValueError("battery_discharge_efficiency fuera de rango")
         if isinstance(duplicate_every, bool) or not isinstance(duplicate_every, int) or not 0 <= duplicate_every <= 10000:
             raise ValueError("duplicate_every fuera de rango")
         if isinstance(delay_every, bool) or not isinstance(delay_every, int) or not 0 <= delay_every <= 10000:
@@ -99,6 +111,9 @@ def on_message(client, userdata, message) -> None:
         with control_lock:
             control.update({
                 "paused": paused,
+                "battery_capacity_kwh": float(battery_capacity_kwh),
+                "battery_charge_efficiency": float(battery_charge_efficiency),
+                "battery_discharge_efficiency": float(battery_discharge_efficiency),
                 "duplicate_every": duplicate_every,
                 "delay_every": delay_every,
                 "delay_seconds": float(delay_seconds),
@@ -129,6 +144,9 @@ def make_readings(
     solar_peak_kw: float = SIMULATOR_SOLAR_PEAK_KW,
     consumption_scale: float = SIMULATOR_CONSUMPTION_SCALE,
     latitude_degrees: float = SIMULATOR_LATITUDE,
+    battery_capacity_kwh: float = BATTERY_CAPACITY_KWH,
+    battery_charge_efficiency: float = BATTERY_CHARGE_EFFICIENCY,
+    battery_discharge_efficiency: float = BATTERY_DISCHARGE_EFFICIENCY,
 ) -> tuple[dict[str, float], float]:
     now = datetime.now(SIMULATOR_TIMEZONE)
     hour = now.hour + now.minute / 60 + now.second / 3600
@@ -156,11 +174,11 @@ def make_readings(
     consumption = min(30.0, max(0.1, household_load * consumption_scale))
     net_energy_kwh = (production - consumption) * INTERVAL / 3600
     battery_change = (
-        net_energy_kwh * BATTERY_CHARGE_EFFICIENCY
+        net_energy_kwh * battery_charge_efficiency
         if net_energy_kwh >= 0
-        else net_energy_kwh / BATTERY_DISCHARGE_EFFICIENCY
+        else net_energy_kwh / battery_discharge_efficiency
     )
-    battery = min(95.0, max(12.0, battery + battery_change / BATTERY_CAPACITY_KWH * 100))
+    battery = min(95.0, max(12.0, battery + battery_change / battery_capacity_kwh * 100))
     return {
         "production": round(production, 2),
         "consumption": round(consumption, 2),
@@ -222,6 +240,9 @@ def main() -> None:
                     settings["solar_peak_kw"],
                     settings["consumption_scale"],
                     settings["latitude"],
+                    settings["battery_capacity_kwh"],
+                    settings["battery_charge_efficiency"],
+                    settings["battery_discharge_efficiency"],
                 )
                 for metric, value in readings.items():
                     topic, unit = TOPICS[metric]

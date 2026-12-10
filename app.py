@@ -26,7 +26,27 @@ MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
 STALE_AFTER_SECONDS = int(os.getenv("STALE_AFTER_SECONDS", "20"))
 DELAYED_AFTER_SECONDS = float(os.getenv("DELAYED_AFTER_SECONDS", "5"))
 FUTURE_TOLERANCE_SECONDS = float(os.getenv("FUTURE_TOLERANCE_SECONDS", "5"))
-BATTERY_CAPACITY_KWH = max(0.1, float(os.getenv("BATTERY_CAPACITY_KWH", "15")))
+BATTERY_CAPACITY_KWH = min(1000.0, max(0.1, float(os.getenv("BATTERY_CAPACITY_KWH", "15"))))
+BATTERY_CHARGE_EFFICIENCY = min(1.0, max(0.1, float(os.getenv("BATTERY_CHARGE_EFFICIENCY", "0.95"))))
+BATTERY_DISCHARGE_EFFICIENCY = min(1.0, max(0.1, float(os.getenv("BATTERY_DISCHARGE_EFFICIENCY", "0.95"))))
+
+
+def nonnegative_env_rate(name: str, default: str) -> float:
+    rate = float(os.getenv(name, default))
+    if not math.isfinite(rate):
+        raise ValueError(f"{name} debe ser un valor finito")
+    return max(0.0, rate)
+
+
+GRID_IMPORT_PRICE_EUR_KWH = nonnegative_env_rate("GRID_IMPORT_PRICE_EUR_KWH", "0.25")
+GRID_EXPORT_PRICE_EUR_KWH = nonnegative_env_rate("GRID_EXPORT_PRICE_EUR_KWH", "0.07")
+TARIFF_DEFAULTS = {
+    "import_eur_kwh": GRID_IMPORT_PRICE_EUR_KWH,
+    "export_eur_kwh": GRID_EXPORT_PRICE_EUR_KWH,
+}
+TARIFF_SETTINGS = dict(TARIFF_DEFAULTS)
+TARIFF_HISTORY = [{"effective_at": "1970-01-01T00:00:00.000Z", **TARIFF_DEFAULTS}]
+_tariff_lock = threading.Lock()
 ENERGY_WINDOW_HOURS = 24
 MAX_ENERGY_GAP_SECONDS = 120
 ENERGY_TIMEZONE = ZoneInfo(os.getenv("SIMULATOR_TIMEZONE", "Europe/Madrid"))
@@ -38,11 +58,16 @@ METRICS = {
 DERIVED_METRICS = {
     "balance": {"label": "Balance producción-consumo", "unit": "kW"},
     "battery_energy": {"label": "Energía almacenada en batería", "unit": "kWh"},
+    "grid_import": {"label": "Importación estimada de red", "unit": "kW"},
+    "grid_export": {"label": "Excedente estimado a red", "unit": "kW"},
 }
 HISTORICAL_METRICS = {**METRICS, **DERIVED_METRICS}
 SIMULATOR_CONTROL_TOPIC = "energy/control/simulator"
 SIMULATOR_CONTROL = {
     "paused": False,
+    "battery_capacity_kwh": BATTERY_CAPACITY_KWH,
+    "battery_charge_efficiency": BATTERY_CHARGE_EFFICIENCY,
+    "battery_discharge_efficiency": BATTERY_DISCHARGE_EFFICIENCY,
     "duplicate_every": max(0, int(os.getenv("SIMULATOR_DUPLICATE_EVERY", "0"))),
     "delay_every": max(0, int(os.getenv("SIMULATOR_DELAY_EVERY", "0"))),
     "delay_seconds": max(0.0, float(os.getenv("SIMULATOR_DELAY_SECONDS", "8"))),
@@ -57,6 +82,11 @@ _simulator_control_lock = threading.Lock()
 _mqtt_client = None
 _mqtt_connected = False
 _mqtt_lock = threading.Lock()
+
+
+def current_battery_capacity_kwh() -> float:
+    with _simulator_control_lock:
+        return SIMULATOR_CONTROL["battery_capacity_kwh"]
 
 
 class IngestionStats:
@@ -142,9 +172,27 @@ def initialize_database() -> None:
                 setting_value TEXT NOT NULL
             )"""
         )
+        connection.execute(
+            """CREATE TABLE IF NOT EXISTS tariff_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                effective_at TEXT NOT NULL,
+                import_eur_kwh REAL NOT NULL,
+                export_eur_kwh REAL NOT NULL
+            )"""
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_tariff_history_effective ON tariff_history(effective_at, id)"
+        )
         saved = connection.execute(
             "SELECT setting_value FROM app_settings WHERE setting_key = 'simulator_control'"
         ).fetchone()
+        saved_tariff = connection.execute(
+            "SELECT setting_value FROM app_settings WHERE setting_key = 'energy_tariff'"
+        ).fetchone()
+        saved_tariff_history = connection.execute(
+            "SELECT effective_at, import_eur_kwh, export_eur_kwh FROM tariff_history ORDER BY effective_at, id"
+        ).fetchall()
+        first_reading = connection.execute("SELECT MIN(timestamp) AS timestamp FROM readings").fetchone()
     if saved is not None:
         try:
             config = DashboardHandler.apply_simulator_config(json.loads(saved["setting_value"]))
@@ -153,6 +201,32 @@ def initialize_database() -> None:
             print("Ingestor: configuración del simulador recuperada de SQLite", flush=True)
         except (json.JSONDecodeError, TypeError, ValueError, OverflowError) as error:
             print(f"Ingestor: configuración guardada no válida ({error}); se usarán los valores iniciales", flush=True)
+    if saved_tariff_history:
+        history = [dict(row) for row in saved_tariff_history]
+        current_tariff = {key: history[-1][key] for key in ("import_eur_kwh", "export_eur_kwh")}
+        with _tariff_lock:
+            TARIFF_SETTINGS.update(current_tariff)
+            TARIFF_HISTORY[:] = history
+        print("Ingestor: historial de tarifas recuperado de SQLite", flush=True)
+    else:
+        current_tariff = dict(TARIFF_DEFAULTS)
+        if saved_tariff is not None:
+            try:
+                current_tariff = validate_tariff_config(json.loads(saved_tariff["setting_value"]))
+            except (json.JSONDecodeError, TypeError, ValueError, OverflowError) as error:
+                print(f"Ingestor: tarifas guardadas no válidas ({error}); se usarán las iniciales", flush=True)
+        baseline_at = first_reading["timestamp"] if first_reading and first_reading["timestamp"] else datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        baseline = {"effective_at": baseline_at, **current_tariff}
+        with connect_database() as connection:
+            connection.execute(
+                "INSERT INTO tariff_history(effective_at, import_eur_kwh, export_eur_kwh) VALUES(?, ?, ?)",
+                (baseline["effective_at"], baseline["import_eur_kwh"], baseline["export_eur_kwh"]),
+            )
+        with _tariff_lock:
+            TARIFF_SETTINGS.update(current_tariff)
+            TARIFF_HISTORY[:] = [baseline]
+        if saved_tariff is not None:
+            print("Ingestor: tarifas guardadas recuperadas como base del historial", flush=True)
 
 
 def persist_simulator_config(config: dict) -> None:
@@ -162,6 +236,74 @@ def persist_simulator_config(config: dict) -> None:
                ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value""",
             (json.dumps(config),),
         )
+
+
+def validate_tariff_config(payload: object) -> dict:
+    if not isinstance(payload, dict):
+        raise ValueError("El cuerpo debe ser un objeto JSON")
+    allowed = {"import_eur_kwh", "export_eur_kwh"}
+    unknown = set(payload) - allowed
+    if unknown:
+        raise ValueError(f"Parámetros desconocidos: {', '.join(sorted(unknown))}")
+    if set(payload) != allowed:
+        raise ValueError("Indica las dos tarifas")
+    tariff = {}
+    for key in sorted(allowed):
+        value = payload[key]
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"{key} debe ser un número entre 0 y 10 €/kWh")
+        try:
+            numeric_value = float(value)
+        except OverflowError as error:
+            raise ValueError(f"{key} debe ser un número entre 0 y 10 €/kWh") from error
+        if not math.isfinite(numeric_value) or not 0 <= numeric_value <= 10:
+            raise ValueError(f"{key} debe ser un número entre 0 y 10 €/kWh")
+        tariff[key] = numeric_value
+    return tariff
+
+
+def get_tariff_config() -> dict:
+    with _tariff_lock:
+        tariff = dict(TARIFF_SETTINGS)
+        history = [dict(change) for change in TARIFF_HISTORY]
+    return {"tariff": tariff, "defaults": dict(TARIFF_DEFAULTS), "history": history}
+
+
+def persist_tariff_config(tariff: dict) -> dict:
+    with connect_database() as connection:
+        now = datetime.now(timezone.utc)
+        previous = connection.execute(
+            "SELECT effective_at FROM tariff_history ORDER BY effective_at DESC, id DESC LIMIT 1"
+        ).fetchone()
+        if previous is not None:
+            previous_time = datetime.fromisoformat(previous["effective_at"].replace("Z", "+00:00"))
+            now = max(now, previous_time + timedelta(milliseconds=1))
+        effective_at = now.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        connection.execute(
+            """INSERT INTO app_settings(setting_key, setting_value) VALUES('energy_tariff', ?)
+               ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value""",
+            (json.dumps(tariff),),
+        )
+        connection.execute(
+            "INSERT INTO tariff_history(effective_at, import_eur_kwh, export_eur_kwh) VALUES(?, ?, ?)",
+            (effective_at, tariff["import_eur_kwh"], tariff["export_eur_kwh"]),
+        )
+    return {"effective_at": effective_at, **tariff}
+
+
+def get_tariff_history() -> list[dict]:
+    with _tariff_lock:
+        return [dict(change) for change in TARIFF_HISTORY]
+
+
+def tariff_for_timestamp(timestamp: datetime, history: list[dict]) -> dict:
+    timestamp_iso = timestamp.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    applicable = history[0]
+    for change in history:
+        if change["effective_at"] > timestamp_iso:
+            break
+        applicable = change
+    return applicable
 
 
 def normalize_timestamp(value: object) -> str:
@@ -266,9 +408,14 @@ def query_readings(metric: str, hours: int, limit: int) -> list[dict]:
     # All stored timestamps are canonical UTC strings, so the ISO comparison sorts correctly.
     cutoff = datetime.fromtimestamp(datetime.now(timezone.utc).timestamp() - hours * 3600, timezone.utc)
     cutoff_iso = cutoff.isoformat(timespec="milliseconds").replace("+00:00", "Z")
-    if metric == "balance":
-        raw_query = """SELECT 'balance:' || p.timestamp AS event_id, 'balance' AS metric,
-                            p.value - c.value AS value, 'kW' AS unit, 'derived' AS source,
+    if metric in ("balance", "grid_import", "grid_export"):
+        value_expression = {
+            "balance": "p.value - c.value",
+            "grid_import": "CASE WHEN p.value < c.value THEN c.value - p.value ELSE 0 END",
+            "grid_export": "CASE WHEN p.value > c.value THEN p.value - c.value ELSE 0 END",
+        }[metric]
+        raw_query = f"""SELECT '{metric}:' || p.timestamp AS event_id, '{metric}' AS metric,
+                            {value_expression} AS value, 'kW' AS unit, 'derived' AS source,
                             p.timestamp AS timestamp
                      FROM (
                        SELECT timestamp, AVG(value) AS value FROM readings
@@ -283,7 +430,7 @@ def query_readings(metric: str, hours: int, limit: int) -> list[dict]:
         raw_query = """SELECT event_id, 'battery_energy' AS metric, value * ? AS value,
                             'kWh' AS unit, source, timestamp
                      FROM readings WHERE metric = 'battery' AND timestamp >= ?"""
-        raw_params = (BATTERY_CAPACITY_KWH / 100, cutoff_iso)
+        raw_params = (current_battery_capacity_kwh() / 100, cutoff_iso)
     else:
         raw_query = """SELECT event_id, metric, value, unit, source, timestamp
                      FROM readings WHERE metric = ? AND timestamp >= ?"""
@@ -320,7 +467,62 @@ def query_readings(metric: str, hours: int, limit: int) -> list[dict]:
     return [dict(row) for row in rows]
 
 
-def calculate_energy(metric: str) -> dict:
+def split_balance_energy(start_kw: float, end_kw: float, duration_seconds: float) -> tuple[float, float]:
+    """Return estimated imported and exported energy for a linear power segment."""
+    duration_hours = duration_seconds / 3600
+    if start_kw >= 0 and end_kw >= 0:
+        return 0.0, (start_kw + end_kw) * 0.5 * duration_hours
+    if start_kw <= 0 and end_kw <= 0:
+        return -(start_kw + end_kw) * 0.5 * duration_hours, 0.0
+
+    zero_fraction = -start_kw / (end_kw - start_kw)
+    if start_kw < 0:
+        return (
+            -start_kw * duration_hours * zero_fraction * 0.5,
+            end_kw * duration_hours * (1 - zero_fraction) * 0.5,
+        )
+    return (
+        -end_kw * duration_hours * (1 - zero_fraction) * 0.5,
+        start_kw * duration_hours * zero_fraction * 0.5,
+    )
+
+
+def calculate_balance_costs(
+    start_time: datetime,
+    end_time: datetime,
+    start_kw: float,
+    end_kw: float,
+    history: list[dict],
+) -> tuple[float, float]:
+    duration = (end_time - start_time).total_seconds()
+    if duration <= 0:
+        return 0.0, 0.0
+    boundaries = [start_time]
+    for change in history:
+        effective_at = datetime.fromisoformat(change["effective_at"].replace("Z", "+00:00"))
+        if start_time < effective_at < end_time:
+            boundaries.append(effective_at)
+    boundaries.append(end_time)
+
+    import_cost = 0.0
+    export_credit = 0.0
+    for segment_start, segment_end in zip(boundaries, boundaries[1:]):
+        start_ratio = (segment_start - start_time).total_seconds() / duration
+        end_ratio = (segment_end - start_time).total_seconds() / duration
+        segment_start_kw = start_kw + (end_kw - start_kw) * start_ratio
+        segment_end_kw = start_kw + (end_kw - start_kw) * end_ratio
+        imported, exported = split_balance_energy(
+            segment_start_kw,
+            segment_end_kw,
+            (segment_end - segment_start).total_seconds(),
+        )
+        tariff = tariff_for_timestamp(segment_start, history)
+        import_cost += imported * tariff["import_eur_kwh"]
+        export_credit += exported * tariff["export_eur_kwh"]
+    return import_cost, export_credit
+
+
+def calculate_energy(metric: str, tariff_history: list[dict] | None = None) -> dict:
     now = datetime.now(timezone.utc)
     cutoff = now - timedelta(hours=ENERGY_WINDOW_HOURS)
     query_start = cutoff - timedelta(seconds=MAX_ENERGY_GAP_SECONDS)
@@ -349,6 +551,14 @@ def calculate_energy(metric: str) -> dict:
             ).fetchall()
 
     energy_kwh = 0.0
+    imported_kwh = 0.0
+    exported_kwh = 0.0
+    import_cost = 0.0
+    export_credit = 0.0
+    if metric == "balance":
+        tariff_history = tariff_history if tariff_history is not None else get_tariff_history()
+    else:
+        tariff_history = []
     covered_seconds = 0.0
     previous = None
     for row in rows:
@@ -367,20 +577,42 @@ def calculate_energy(metric: str) -> dict:
                     start_value = previous_value + (current_value - previous_value) * start_ratio
                     end_value = previous_value + (current_value - previous_value) * end_ratio
                     energy_kwh += (start_value + end_value) * 0.5 * segment_duration / 3600
+                    if metric == "balance":
+                        imported, exported = split_balance_energy(start_value, end_value, segment_duration)
+                        imported_kwh += imported
+                        exported_kwh += exported
+                        imported_cost, exported_credit = calculate_balance_costs(
+                            segment_start,
+                            segment_end,
+                            start_value,
+                            end_value,
+                            tariff_history,
+                        )
+                        import_cost += imported_cost
+                        export_credit += exported_credit
                     covered_seconds += segment_duration
         previous = (current_time, current_value)
 
     coverage = min(100.0, covered_seconds * 100 / (ENERGY_WINDOW_HOURS * 3600))
-    return {
+    result = {
         "kwh": round(energy_kwh, 3) if covered_seconds else None,
         "coverage_percent": round(coverage, 1),
         "covered_minutes": round(covered_seconds / 60, 1),
         "reading_count": len(rows),
         "max_gap_seconds": MAX_ENERGY_GAP_SECONDS,
     }
+    if metric == "balance":
+        result["grid_import_kwh"] = round(imported_kwh, 3) if covered_seconds else None
+        result["grid_export_kwh"] = round(exported_kwh, 3) if covered_seconds else None
+        result["estimated_import_cost_eur"] = round(import_cost, 2) if covered_seconds else None
+        result["estimated_export_credit_eur"] = round(export_credit, 2) if covered_seconds else None
+        result["estimated_net_cost_eur"] = round(import_cost - export_credit, 2) if covered_seconds else None
+    return result
 
 
 def calculate_daily_energy(days: int = 7) -> dict:
+    tariff_config = get_tariff_config()
+    tariff_history = tariff_config["history"]
     now = datetime.now(ENERGY_TIMEZONE)
     today = now.date()
     local_days = [today - timedelta(days=offset) for offset in reversed(range(days))]
@@ -408,7 +640,7 @@ def calculate_daily_energy(days: int = 7) -> dict:
             "duration_hours": round(bucket["duration_seconds"] / 3600, 2),
             "series": {
                 metric: {"kwh": None, "coverage_percent": 0.0, "covered_minutes": 0.0}
-                for metric in ("production", "consumption", "balance")
+                for metric in ("production", "consumption", "balance", "grid_import", "grid_export")
             },
         })
 
@@ -436,6 +668,12 @@ def calculate_daily_energy(days: int = 7) -> dict:
                 )
 
             totals = [{"energy_kwh": 0.0, "covered_seconds": 0.0} for _ in buckets]
+            if metric == "balance":
+                for total in totals:
+                    total["grid_import_kwh"] = 0.0
+                    total["grid_export_kwh"] = 0.0
+                    total["import_cost_eur"] = 0.0
+                    total["export_credit_eur"] = 0.0
             bucket_index = 0
             previous = None
             for row in cursor:
@@ -460,6 +698,19 @@ def calculate_daily_energy(days: int = 7) -> dict:
                                 start_value = previous_value + (current_value - previous_value) * start_ratio
                                 end_value = previous_value + (current_value - previous_value) * end_ratio
                                 totals[index]["energy_kwh"] += (start_value + end_value) * 0.5 * duration / 3600
+                                if metric == "balance":
+                                    imported, exported = split_balance_energy(start_value, end_value, duration)
+                                    totals[index]["grid_import_kwh"] += imported
+                                    totals[index]["grid_export_kwh"] += exported
+                                    import_cost, export_credit = calculate_balance_costs(
+                                        clipped_start,
+                                        clipped_end,
+                                        start_value,
+                                        end_value,
+                                        tariff_history,
+                                    )
+                                    totals[index]["import_cost_eur"] += import_cost
+                                    totals[index]["export_credit_eur"] += export_credit
                                 totals[index]["covered_seconds"] += duration
                             if buckets[index]["end"] <= segment_end:
                                 index += 1
@@ -477,8 +728,29 @@ def calculate_daily_energy(days: int = 7) -> dict:
                     "coverage_percent": round(coverage, 1),
                     "covered_minutes": round(duration_seconds / 60, 1),
                 }
+                if metric == "balance":
+                    for derived_metric, key in (("grid_import", "grid_import_kwh"), ("grid_export", "grid_export_kwh")):
+                        result[index]["series"][derived_metric] = {
+                            "kwh": round(total[key], 3) if duration_seconds else None,
+                            "coverage_percent": round(coverage, 1),
+                            "covered_minutes": round(duration_seconds / 60, 1),
+                        }
+                    import_cost = total["import_cost_eur"]
+                    export_credit = total["export_credit_eur"]
+                    result[index]["estimated_import_cost_eur"] = round(import_cost, 2) if duration_seconds else None
+                    result[index]["estimated_export_credit_eur"] = round(export_credit, 2) if duration_seconds else None
+                    result[index]["estimated_net_cost_eur"] = round(import_cost - export_credit, 2) if duration_seconds else None
+                    imported_kwh = total["grid_import_kwh"]
+                    exported_kwh = total["grid_export_kwh"]
+                    result[index]["effective_import_eur_kwh"] = round(import_cost / imported_kwh, 6) if imported_kwh > 0 else None
+                    result[index]["effective_export_eur_kwh"] = round(export_credit / exported_kwh, 6) if exported_kwh > 0 else None
 
-    return {"timezone": str(ENERGY_TIMEZONE), "days": result, "max_gap_seconds": MAX_ENERGY_GAP_SECONDS}
+    return {
+        "timezone": str(ENERGY_TIMEZONE),
+        "tariff": tariff,
+        "days": result,
+        "max_gap_seconds": MAX_ENERGY_GAP_SECONDS,
+    }
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
@@ -497,6 +769,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.health_payload()
         elif parsed.path == "/api/simulator/config":
             self.send_json(self.simulator_config_payload())
+        elif parsed.path == "/api/tariff":
+            self.send_json(get_tariff_config())
+        elif parsed.path == "/api/tariff.csv":
+            self.tariff_history_csv()
         elif parsed.path == "/api/status":
             self.send_json(self.status_payload())
         elif parsed.path == "/api/readings":
@@ -516,7 +792,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
-        if parsed.path != "/api/simulator/config":
+        if parsed.path not in ("/api/simulator/config", "/api/tariff"):
             self.send_json({"error": "No encontrado"}, 404)
             return
         try:
@@ -529,6 +805,20 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         try:
             payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            if parsed.path == "/api/tariff":
+                tariff = validate_tariff_config(payload)
+                try:
+                    with _tariff_lock:
+                        changed = tariff != TARIFF_SETTINGS
+                        if changed:
+                            change = persist_tariff_config(tariff)
+                            TARIFF_SETTINGS.update(tariff)
+                            TARIFF_HISTORY.append(change)
+                except (sqlite3.Error, OSError) as error:
+                    self.send_json({"error": f"No se pudieron guardar las tarifas ({error})"}, 503)
+                    return
+                self.send_json({"ok": True, **get_tariff_config()}, 202 if changed else 200)
+                return
             config = self.apply_simulator_config(payload)
         except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError) as error:
             self.send_json({"error": str(error)}, 400)
@@ -566,7 +856,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if not isinstance(payload, dict):
             raise ValueError("El cuerpo debe ser un objeto JSON")
         allowed = {
-            "paused", "duplicate_every", "delay_every", "delay_seconds", "invalid_every", "invalid_kind",
+            "paused", "battery_capacity_kwh", "battery_charge_efficiency", "battery_discharge_efficiency",
+            "duplicate_every", "delay_every", "delay_seconds", "invalid_every", "invalid_kind",
             "solar_peak_kw", "consumption_scale", "latitude",
         }
         unknown = set(payload) - allowed
@@ -591,7 +882,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 <= value <= 300:
                 raise ValueError("delay_seconds debe estar entre 0 y 300")
             validated["delay_seconds"] = float(value)
-        for key, minimum, maximum in (("solar_peak_kw", 0, 30), ("consumption_scale", 0.1, 10), ("latitude", -90, 90)):
+        for key, minimum, maximum in (
+            ("battery_capacity_kwh", 0.1, 1000),
+            ("battery_charge_efficiency", 0.1, 1),
+            ("battery_discharge_efficiency", 0.1, 1),
+            ("solar_peak_kw", 0, 30),
+            ("consumption_scale", 0.1, 10),
+            ("latitude", -90, 90),
+        ):
             if key in payload:
                 value = payload[key]
                 if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not minimum <= value <= maximum:
@@ -656,7 +954,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         return {
             "mqtt_connected": connected,
             "simulator_paused": simulator_paused,
-            "battery_capacity_kwh": BATTERY_CAPACITY_KWH,
+            "battery_capacity_kwh": current_battery_capacity_kwh(),
             "sources": sources,
             "ingestion": INGESTION_STATS.snapshot(),
             "stale_after_seconds": STALE_AFTER_SECONDS,
@@ -664,13 +962,21 @@ class DashboardHandler(BaseHTTPRequestHandler):
         }
 
     def energy_payload(self) -> dict:
+        tariff_config = get_tariff_config()
+        tariff = tariff_config["tariff"]
+        series = {
+            metric: calculate_energy(metric, tariff_config["history"])
+            for metric in ("production", "consumption", "balance")
+        }
+        balance = series["balance"]
         return {
             "window_hours": ENERGY_WINDOW_HOURS,
             "window_end": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
-            "series": {
-                metric: calculate_energy(metric)
-                for metric in ("production", "consumption", "balance")
-            },
+            "tariff": tariff,
+            "estimated_import_cost_eur": balance["estimated_import_cost_eur"],
+            "estimated_export_credit_eur": balance["estimated_export_credit_eur"],
+            "estimated_net_cost_eur": balance["estimated_net_cost_eur"],
+            "series": series,
         }
 
     def parse_daily_days(self, query: dict) -> int | None:
@@ -701,20 +1007,27 @@ class DashboardHandler(BaseHTTPRequestHandler):
             "Fecha local", "Duración del día (h)",
             "Producción (kWh)", "Cobertura producción (%)",
             "Consumo (kWh)", "Cobertura consumo (%)",
-            "Balance neto (kWh)", "Cobertura balance (%)", "Zona horaria",
+            "Balance neto (kWh)", "Cobertura balance (%)",
+            "Importación estimada de red (kWh)", "Cobertura importación (%)",
+            "Excedente estimado a red (kWh)", "Cobertura excedente (%)", "Zona horaria",
+            "Coste estimado de importación (EUR)", "Crédito estimado por excedente (EUR)", "Coste neto estimado (EUR)",
+            "Precio medio aplicado importación (EUR/kWh)", "Precio medio aplicado excedente (EUR/kWh)",
         ])
         def csv_number(value: object) -> str:
             return "" if value is None else str(value).replace(".", ",")
 
         totals = {
             metric: {"kwh": 0.0, "has_data": False, "covered_hours": 0.0}
-            for metric in ("production", "consumption", "balance")
+            for metric in ("production", "consumption", "balance", "grid_import", "grid_export")
         }
+        tariff_cost_totals = {"import": 0.0, "export": 0.0}
         total_hours = 0.0
         for day in data["days"]:
             production = day["series"]["production"]
             consumption = day["series"]["consumption"]
             balance = day["series"]["balance"]
+            grid_import = day["series"]["grid_import"]
+            grid_export = day["series"]["grid_export"]
             duration_hours = float(day["duration_hours"])
             total_hours += duration_hours
             for metric in totals:
@@ -723,13 +1036,24 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     totals[metric]["kwh"] += float(series["kwh"])
                     totals[metric]["has_data"] = True
                 totals[metric]["covered_hours"] += duration_hours * float(series["coverage_percent"]) / 100
+            if day["estimated_import_cost_eur"] is not None:
+                tariff_cost_totals["import"] += float(day["estimated_import_cost_eur"])
+            if day["estimated_export_credit_eur"] is not None:
+                tariff_cost_totals["export"] += float(day["estimated_export_credit_eur"])
             writer.writerow([
                 day["date"],
                 csv_number(day["duration_hours"]),
                 csv_number(production["kwh"]), csv_number(production["coverage_percent"]),
                 csv_number(consumption["kwh"]), csv_number(consumption["coverage_percent"]),
                 csv_number(balance["kwh"]), csv_number(balance["coverage_percent"]),
+                csv_number(grid_import["kwh"]), csv_number(grid_import["coverage_percent"]),
+                csv_number(grid_export["kwh"]), csv_number(grid_export["coverage_percent"]),
                 data["timezone"],
+                csv_number(day["estimated_import_cost_eur"]),
+                csv_number(day["estimated_export_credit_eur"]),
+                csv_number(day["estimated_net_cost_eur"]),
+                csv_number(day["effective_import_eur_kwh"]),
+                csv_number(day["effective_export_eur_kwh"]),
             ])
         total_coverage = {
             metric: round(values["covered_hours"] * 100 / total_hours, 1) if total_hours else 0.0
@@ -744,10 +1068,39 @@ class DashboardHandler(BaseHTTPRequestHandler):
             csv_number(total_coverage["consumption"]),
             csv_number(round(totals["balance"]["kwh"], 3)) if totals["balance"]["has_data"] else "",
             csv_number(total_coverage["balance"]),
+            csv_number(round(totals["grid_import"]["kwh"], 3)) if totals["grid_import"]["has_data"] else "",
+            csv_number(total_coverage["grid_import"]),
+            csv_number(round(totals["grid_export"]["kwh"], 3)) if totals["grid_export"]["has_data"] else "",
+            csv_number(total_coverage["grid_export"]),
             data["timezone"],
+            csv_number(round(tariff_cost_totals["import"], 2)) if totals["grid_import"]["has_data"] else "",
+            csv_number(round(tariff_cost_totals["export"], 2)) if totals["grid_export"]["has_data"] else "",
+            csv_number(round(tariff_cost_totals["import"] - tariff_cost_totals["export"], 2)) if totals["grid_import"]["has_data"] and totals["grid_export"]["has_data"] else "",
+            csv_number(tariff_cost_totals["import"] / totals["grid_import"]["kwh"]) if totals["grid_import"]["kwh"] > 0 else "",
+            csv_number(tariff_cost_totals["export"] / totals["grid_export"]["kwh"]) if totals["grid_export"]["kwh"] > 0 else "",
         ])
         body = ("\ufeff" + output.getvalue()).encode("utf-8")
         filename = f"energia-diaria-{days}d-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}Z.csv"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/csv; charset=utf-8")
+        self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def tariff_history_csv(self) -> None:
+        output = io.StringIO(newline="")
+        writer = csv.writer(output, delimiter=";", lineterminator="\r\n")
+        writer.writerow(["Fecha efectiva (UTC)", "Importación (EUR/kWh)", "Compensación de excedentes (EUR/kWh)"])
+        for change in get_tariff_history():
+            writer.writerow([
+                change["effective_at"],
+                str(change["import_eur_kwh"]).replace(".", ","),
+                str(change["export_eur_kwh"]).replace(".", ","),
+            ])
+        body = ("\ufeff" + output.getvalue()).encode("utf-8")
+        filename = f"historial-tarifas-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}Z.csv"
         self.send_response(200)
         self.send_header("Content-Type", "text/csv; charset=utf-8")
         self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
@@ -821,7 +1174,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
             yield ("\ufeff" + output.getvalue()).encode("utf-8")
             output.seek(0)
             output.truncate(0)
-            if metric == "balance":
+            if metric in ("balance", "grid_import", "grid_export"):
+                value_expression = {
+                    "balance": "p.value - c.value",
+                    "grid_import": "CASE WHEN p.value < c.value THEN c.value - p.value ELSE 0 END",
+                    "grid_export": "CASE WHEN p.value > c.value THEN p.value - c.value ELSE 0 END",
+                }[metric]
                 time_filter = "" if all_history else " AND timestamp >= ?"
                 query = f"""WITH production AS (
                              SELECT timestamp, AVG(value) AS value FROM readings
@@ -830,8 +1188,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                              SELECT timestamp, AVG(value) AS value FROM readings
                              WHERE metric = 'consumption'{time_filter} GROUP BY timestamp
                            )
-                           SELECT 'balance:' || p.timestamp AS event_id,
-                                  p.value - c.value AS value, 'kW' AS unit, 'derived' AS source,
+                           SELECT '{metric}:' || p.timestamp AS event_id,
+                                  {value_expression} AS value, 'kW' AS unit, 'derived' AS source,
                                   p.timestamp AS timestamp
                            FROM production AS p JOIN consumption AS c ON c.timestamp = p.timestamp
                            ORDER BY p.timestamp ASC, event_id ASC"""
@@ -839,7 +1197,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 cursor = connection.execute(query, params)
             elif metric == "battery_energy":
                 time_filter = "" if all_history else " AND timestamp >= ?"
-                params = (BATTERY_CAPACITY_KWH / 100,) if all_history else (BATTERY_CAPACITY_KWH / 100, cutoff_iso)
+                capacity_kwh = current_battery_capacity_kwh()
+                params = (capacity_kwh / 100,) if all_history else (capacity_kwh / 100, cutoff_iso)
                 cursor = connection.execute(
                     f"""SELECT event_id, value * ? AS value, 'kWh' AS unit, source, timestamp
                         FROM readings WHERE metric = 'battery'{time_filter}

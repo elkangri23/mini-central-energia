@@ -76,11 +76,15 @@
     .sim-control-actions button.secondary { border: 1px solid var(--line); background: transparent; color: var(--ink); }
     .sim-control-actions button:disabled { opacity: .55; cursor: wait; }
     .sim-control-status { color: #78827b; font-size: 10px; }
+    .tariff-history { display: grid; gap: 7px; margin-top: 13px; color: #718076; font-size: 10px; }
+    .tariff-history strong { color: #526458; font-size: 10px; }
+    .tariff-history ol { display: flex; flex-wrap: wrap; gap: 7px; margin: 0; padding: 0; list-style: none; }
+    .tariff-history li { padding: 6px 9px; border: 1px solid #e8eee7; border-radius: 7px; background: #fcfdfb; }
     .energy-summary { margin-bottom: 18px; padding: 18px 20px; border: 1px solid var(--line); border-radius: 17px; background: var(--paper); box-shadow: 0 4px 18px #24372b05; }
     .energy-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 14px; }
     .energy-title { margin: 0; font-size: 13px; }
     .energy-note { color: #929a92; font-size: 10px; }
-    .energy-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+    .energy-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: 12px; }
     .energy-item { padding: 13px 15px; border: 1px solid #edf0eb; border-radius: 11px; background: #fcfdfb; }
     .energy-label { color: #778178; font-size: 11px; }
     .energy-value { display: block; margin-top: 6px; font-size: 25px; font-weight: 690; letter-spacing: -.8px; }
@@ -211,16 +215,31 @@
         <article class="energy-item"><div class="energy-label">Producción acumulada</div><strong class="energy-value"><span id="energy-production">—</span><small>kWh</small></strong><span id="energy-production-coverage" class="energy-coverage">Calculando cobertura…</span></article>
         <article class="energy-item"><div class="energy-label">Consumo acumulado</div><strong class="energy-value"><span id="energy-consumption">—</span><small>kWh</small></strong><span id="energy-consumption-coverage" class="energy-coverage">Calculando cobertura…</span></article>
         <article class="energy-item"><div class="energy-label">Balance neto estimado</div><strong id="energy-balance-value" class="energy-value"><span id="energy-balance">—</span><small>kWh</small></strong><span id="energy-balance-coverage" class="energy-coverage">Calculando cobertura…</span></article>
+        <article class="energy-item"><div class="energy-label">Importación estimada de red</div><strong class="energy-value"><span id="energy-grid-import">—</span><small>kWh</small></strong><span id="energy-grid-import-coverage" class="energy-coverage">Calculando cobertura…</span></article>
+        <article class="energy-item"><div class="energy-label">Excedente estimado a red</div><strong class="energy-value"><span id="energy-grid-export">—</span><small>kWh</small></strong><span id="energy-grid-export-coverage" class="energy-coverage">Calculando cobertura…</span></article>
+        <article class="energy-item"><div class="energy-label">Coste de importación</div><strong class="energy-value"><span id="energy-import-cost">—</span></strong></article>
+        <article class="energy-item"><div class="energy-label">Crédito por excedentes</div><strong class="energy-value"><span id="energy-export-credit">—</span></strong></article>
+        <article class="energy-item"><div class="energy-label">Coste neto estimado</div><strong class="energy-value"><span id="energy-net-cost">—</span></strong><span id="energy-cost-coverage" class="energy-coverage">Calculando cobertura…</span><span id="energy-tariff-note" class="energy-coverage">Tarifas configuradas en el entorno</span></article>
       </div>
+    </section>
+
+    <section class="simulator-controls" aria-label="Configuración de tarifas energéticas">
+      <div class="diagnostics-heading"><h2 class="diagnostics-title">Tarifas energéticas</h2><span class="diagnostics-note">Cada cambio se fecha para que el histórico use la tarifa vigente en cada momento.</span></div>
+      <div class="sim-control-grid">
+        <label class="sim-control-field">Precio de importación (€/kWh)<input id="tariff-import-price" type="number" min="0" max="10" step="0.001" value="0.25"></label>
+        <label class="sim-control-field">Compensación de excedentes (€/kWh)<input id="tariff-export-price" type="number" min="0" max="10" step="0.001" value="0.07"></label>
+      </div>
+      <div class="sim-control-actions"><button id="tariff-save" type="button">Guardar tarifas</button><button id="tariff-reset" class="secondary" type="button" disabled>Restablecer valores iniciales</button><a class="export-button" href="/api/tariff.csv" download>Descargar historial CSV</a><span id="tariff-status" class="sim-control-status" role="status">Cargando tarifas…</span></div>
+      <div class="tariff-history" aria-label="Historial de tarifas"><strong>Cambios recientes</strong><ol id="tariff-history-list"><li>Cargando historial…</li></ol></div>
     </section>
 
     <section id="daily-energy-section" class="daily-energy" aria-label="Desglose diario de energía">
       <div class="energy-heading"><h2 id="daily-energy-title" class="energy-title">Energía por día · últimos 7 días</h2><div class="daily-heading-tools"><span id="daily-energy-note" class="energy-note">Calculando cobertura diaria…</span><label class="sr-only" for="daily-energy-days">Periodo del desglose diario</label><select id="daily-energy-days"><option value="7">7 días</option><option value="14">14 días</option><option value="30">30 días</option></select><a id="daily-energy-csv" class="export-button" href="/api/energy/daily.csv?days=7" download>↓ CSV</a></div></div>
       <div class="daily-table-wrap">
         <table class="daily-table">
-          <caption class="sr-only">Producción, consumo, balance neto estimado y cobertura por día, con el total del periodo.</caption>
-          <thead><tr><th scope="col">Día</th><th scope="col">Producción</th><th scope="col">Consumo</th><th scope="col">Balance</th><th scope="col">Cobertura</th></tr></thead>
-          <tbody id="daily-energy-rows"><tr><td colspan="5">Cargando histórico diario…</td></tr></tbody>
+          <caption class="sr-only">Producción, consumo, balance neto, importación y excedente estimados con su cobertura por día y para el periodo.</caption>
+          <thead><tr><th scope="col">Día</th><th scope="col">Producción</th><th scope="col">Consumo</th><th scope="col">Balance</th><th scope="col">Importación</th><th scope="col">Excedente</th><th scope="col">Coste neto</th><th scope="col">Cobertura</th></tr></thead>
+          <tbody id="daily-energy-rows"><tr><td colspan="8">Cargando histórico diario…</td></tr></tbody>
           <tfoot id="daily-energy-totals"></tfoot>
         </table>
       </div>
@@ -240,9 +259,12 @@
     </section>
 
     <section class="simulator-controls" aria-label="Controles del simulador">
-      <div class="diagnostics-heading"><h2 class="diagnostics-title">Experimentos del simulador</h2><span class="diagnostics-note">Los cambios se envían por MQTT y se aplican sin reiniciar.</span></div>
+      <div class="diagnostics-heading"><h2 class="diagnostics-title">Experimentos del simulador</h2><span class="diagnostics-note">Los cambios se envían por MQTT sin reiniciar; la capacidad recalcula los kWh manteniendo el porcentaje actual.</span></div>
       <div class="sim-control-grid">
         <label class="sim-pause-field"><input id="sim-paused" type="checkbox"> Pausar publicaciones</label>
+        <label class="sim-control-field">Capacidad de batería (kWh)<input id="sim-battery-capacity" type="number" min="0.1" max="1000" step="0.1" value="15"></label>
+        <label class="sim-control-field">Eficiencia de carga (0,1–1)<input id="sim-battery-charge-efficiency" type="number" min="0.1" max="1" step="0.01" value="0.95"></label>
+        <label class="sim-control-field">Eficiencia de descarga (0,1–1)<input id="sim-battery-discharge-efficiency" type="number" min="0.1" max="1" step="0.01" value="0.95"></label>
         <label class="sim-control-field">Duplicar cada N ciclos (0 desactiva)<input id="sim-duplicate-every" type="number" min="0" max="10000" step="1" value="0"></label>
         <label class="sim-control-field">Marcar retraso cada N ciclos (0 desactiva)<input id="sim-delay-every" type="number" min="0" max="10000" step="1" value="0"></label>
         <label class="sim-control-field">Antigüedad de esa marca (segundos)<input id="sim-delay-seconds" type="number" min="0" max="300" step="1" value="8"></label>
@@ -268,6 +290,8 @@
             <button type="button" data-metric="consumption">Consumo</button>
             <button type="button" data-metric="battery">Batería</button>
             <button type="button" data-metric="battery_energy">Batería kWh</button>
+            <button type="button" data-metric="grid_import">Importación</button>
+            <button type="button" data-metric="grid_export">Excedente</button>
           </div>
           <div class="segmented" aria-label="Periodo del gráfico">
             <button type="button" data-hours="1">1 h</button>
@@ -299,6 +323,8 @@
       battery: { label: 'Nivel de batería', unit: '%', color: '#739cda', valueId: 'battery-value' },
       battery_energy: { label: 'Energía almacenada en batería', unit: 'kWh', color: '#4d8caa', valueId: 'battery-energy' },
       balance: { label: 'Balance producción-consumo', unit: 'kW', color: '#8b70bd', valueId: 'balance-value' },
+      grid_import: { label: 'Importación estimada de red', unit: 'kW', color: '#c56b45' },
+      grid_export: { label: 'Excedente estimado a red', unit: 'kW', color: '#58a58a' },
     };
     function dashboardSelectionFromUrl() {
       const params = new URLSearchParams(window.location.search);
@@ -431,9 +457,13 @@
     }
 
     let simulatorDefaultConfig = null;
+    let tariffDefaultConfig = null;
 
     function showSimulatorConfig(config) {
       document.getElementById('sim-paused').checked = config.paused;
+      document.getElementById('sim-battery-capacity').value = config.battery_capacity_kwh;
+      document.getElementById('sim-battery-charge-efficiency').value = config.battery_charge_efficiency;
+      document.getElementById('sim-battery-discharge-efficiency').value = config.battery_discharge_efficiency;
       document.getElementById('sim-duplicate-every').value = config.duplicate_every;
       document.getElementById('sim-delay-every').value = config.delay_every;
       document.getElementById('sim-delay-seconds').value = config.delay_seconds;
@@ -468,6 +498,9 @@
       status.textContent = 'Enviando configuración…';
       const payload = {
         paused: document.getElementById('sim-paused').checked,
+        battery_capacity_kwh: Number(document.getElementById('sim-battery-capacity').value),
+        battery_charge_efficiency: Number(document.getElementById('sim-battery-charge-efficiency').value),
+        battery_discharge_efficiency: Number(document.getElementById('sim-battery-discharge-efficiency').value),
         duplicate_every: Number(document.getElementById('sim-duplicate-every').value),
         delay_every: Number(document.getElementById('sim-delay-every').value),
         delay_seconds: Number(document.getElementById('sim-delay-seconds').value),
@@ -503,6 +536,87 @@
       await saveSimulatorConfig();
     }
 
+    function showTariffConfig(tariff) {
+      document.getElementById('tariff-import-price').value = tariff.import_eur_kwh;
+      document.getElementById('tariff-export-price').value = tariff.export_eur_kwh;
+    }
+
+    function showTariffHistory(history) {
+      const list = document.getElementById('tariff-history-list');
+      list.replaceChildren();
+      const recentChanges = history.slice(-6).reverse();
+      if (!recentChanges.length) {
+        const empty = document.createElement('li');
+        empty.textContent = 'Sin cambios registrados';
+        list.append(empty);
+        return;
+      }
+      for (const [index, change] of recentChanges.entries()) {
+        const item = document.createElement('li');
+        const effectiveAt = new Date(change.effective_at).toLocaleString('es-ES', {
+          day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit',
+        });
+        const active = index === 0 ? ' · vigente' : '';
+        const importPrice = Number(change.import_eur_kwh).toLocaleString('es-ES', { maximumFractionDigits: 3 });
+        const exportPrice = Number(change.export_eur_kwh).toLocaleString('es-ES', { maximumFractionDigits: 3 });
+        item.textContent = `${effectiveAt}${active} · importación ${importPrice} €/kWh · excedente ${exportPrice} €/kWh`;
+        list.append(item);
+      }
+    }
+
+    async function loadTariffConfig() {
+      const status = document.getElementById('tariff-status');
+      try {
+        const response = await fetch('/api/tariff', { cache: 'no-store' });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || 'No se pudieron leer las tarifas');
+        tariffDefaultConfig = result.defaults;
+        showTariffConfig(result.tariff);
+        showTariffHistory(result.history || []);
+        document.getElementById('tariff-reset').disabled = !tariffDefaultConfig;
+        status.textContent = 'Tarifas listas';
+      } catch (error) {
+        status.textContent = 'No se pudieron leer las tarifas';
+      }
+    }
+
+    async function saveTariffConfig() {
+      const saveButton = document.getElementById('tariff-save');
+      const resetButton = document.getElementById('tariff-reset');
+      const status = document.getElementById('tariff-status');
+      saveButton.disabled = true;
+      resetButton.disabled = true;
+      status.textContent = 'Guardando tarifas…';
+      try {
+        const response = await fetch('/api/tariff', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            import_eur_kwh: Number(document.getElementById('tariff-import-price').value),
+            export_eur_kwh: Number(document.getElementById('tariff-export-price').value),
+          }),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || 'No se pudieron guardar las tarifas');
+        showTariffConfig(result.tariff);
+        showTariffHistory(result.history || []);
+        status.textContent = 'Tarifas guardadas';
+        updateEnergy();
+        updateDailyEnergy();
+      } catch (error) {
+        status.textContent = error.message;
+      } finally {
+        saveButton.disabled = false;
+        resetButton.disabled = !tariffDefaultConfig;
+      }
+    }
+
+    async function resetTariffConfig() {
+      if (!tariffDefaultConfig) return;
+      showTariffConfig(tariffDefaultConfig);
+      await saveTariffConfig();
+    }
+
     let energyRefreshInProgress = false;
     async function updateEnergy() {
       if (energyRefreshInProgress) return;
@@ -525,6 +639,28 @@
           const covered = Number(series.covered_minutes).toLocaleString('es-ES', { maximumFractionDigits: 0 });
           document.getElementById(`energy-${metric}-coverage`).textContent = `Cobertura ${Number(series.coverage_percent).toLocaleString('es-ES')} % · ${covered} min de 1.440`;
         }
+        for (const [metric, key] of [['grid-import', 'grid_import_kwh'], ['grid-export', 'grid_export_kwh']]) {
+          const balance = data.series.balance;
+          const value = balance[key];
+          document.getElementById(`energy-${metric}`).textContent = value == null
+            ? '—'
+            : Number(value).toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 3 });
+          const covered = Number(balance.covered_minutes).toLocaleString('es-ES', { maximumFractionDigits: 0 });
+          document.getElementById(`energy-${metric}-coverage`).textContent = `Cobertura ${Number(balance.coverage_percent).toLocaleString('es-ES')} % · ${covered} min de 1.440`;
+        }
+        for (const [elementId, value] of [
+          ['energy-import-cost', data.estimated_import_cost_eur],
+          ['energy-export-credit', data.estimated_export_credit_eur],
+          ['energy-net-cost', data.estimated_net_cost_eur],
+        ]) {
+          document.getElementById(elementId).textContent = value == null
+            ? '—'
+            : Number(value).toLocaleString('es-ES', { style: 'currency', currency: 'EUR' });
+        }
+        const costCoverage = data.series.balance;
+        const costMinutes = Number(costCoverage.covered_minutes).toLocaleString('es-ES', { maximumFractionDigits: 0 });
+        document.getElementById('energy-cost-coverage').textContent = `Cobertura ${Number(costCoverage.coverage_percent).toLocaleString('es-ES')} % · ${costMinutes} min de 1.440`;
+        document.getElementById('energy-tariff-note').textContent = `Tarifa actual: ${Number(data.tariff.import_eur_kwh).toLocaleString('es-ES', { style: 'currency', currency: 'EUR' })}/kWh importación · ${Number(data.tariff.export_eur_kwh).toLocaleString('es-ES', { style: 'currency', currency: 'EUR' })}/kWh excedente`;
         document.getElementById('energy-note').textContent = `Actualizado ${new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })} · huecos mayores de ${data.series.production.max_gap_seconds} s omitidos`;
       } catch (error) {
         document.getElementById('energy-note').textContent = 'No se pudo calcular la energía; reintentando…';
@@ -543,7 +679,8 @@
         if (requestSequence !== dailyEnergyRequestSequence) return;
         if (!response.ok) throw new Error(data.error || 'No se pudo calcular la energía diaria');
         rows.replaceChildren();
-        const totals = Object.fromEntries(['production', 'consumption', 'balance'].map((metric) => [metric, { kwh: 0, hasData: false, coveredHours: 0 }]));
+        const metrics = ['production', 'consumption', 'balance', 'grid_import', 'grid_export'];
+        const totals = Object.fromEntries(metrics.map((metric) => [metric, { kwh: 0, hasData: false, coveredHours: 0 }]));
         let periodHours = 0;
         const currentDate = data.days[data.days.length - 1]?.date;
         for (const day of [...data.days].reverse()) {
@@ -554,7 +691,7 @@
           const dateLabel = new Date(`${day.date}T12:00:00`).toLocaleDateString('es-ES', { weekday: 'short', day: '2-digit', month: 'short' });
           date.textContent = day.date === currentDate ? `${dateLabel} · hoy (parcial)` : dateLabel;
           row.append(date);
-          for (const metric of ['production', 'consumption', 'balance']) {
+          for (const metric of metrics) {
             const cell = document.createElement('td');
             const value = day.series[metric].kwh;
             if (value != null) {
@@ -567,6 +704,11 @@
               : `${metric === 'balance' && value > 0 ? '+' : ''}${Number(value).toLocaleString('es-ES', { maximumFractionDigits: 2 })} kWh`;
             row.append(cell);
           }
+          const cost = document.createElement('td');
+          cost.textContent = day.estimated_net_cost_eur == null
+            ? '—'
+            : Number(day.estimated_net_cost_eur).toLocaleString('es-ES', { style: 'currency', currency: 'EUR' });
+          row.append(cost);
           const coverage = document.createElement('td');
           coverage.textContent = `Prod. ${day.series.production.coverage_percent} % · Cons. ${day.series.consumption.coverage_percent} % · Bal. ${day.series.balance.coverage_percent} %`;
           row.append(coverage);
@@ -576,7 +718,7 @@
         const totalLabel = document.createElement('td');
         totalLabel.textContent = 'Total periodo';
         totalRow.append(totalLabel);
-        for (const metric of ['production', 'consumption', 'balance']) {
+        for (const metric of metrics) {
           const cell = document.createElement('td');
           const total = totals[metric];
           cell.textContent = total.hasData
@@ -584,6 +726,14 @@
             : '—';
           totalRow.append(cell);
         }
+        const totalCost = totals.grid_import.hasData && totals.grid_export.hasData
+          ? totals.grid_import.kwh * data.tariff.import_eur_kwh - totals.grid_export.kwh * data.tariff.export_eur_kwh
+          : null;
+        const totalCostCell = document.createElement('td');
+        totalCostCell.textContent = totalCost == null
+          ? '—'
+          : Number(totalCost).toLocaleString('es-ES', { style: 'currency', currency: 'EUR' });
+        totalRow.append(totalCostCell);
         const totalCoverage = document.createElement('td');
         const coveragePercent = (metric) => periodHours ? (totals[metric].coveredHours * 100 / periodHours).toLocaleString('es-ES', { maximumFractionDigits: 1 }) : '0';
         totalCoverage.textContent = `Prod. ${coveragePercent('production')} % · Cons. ${coveragePercent('consumption')} % · Bal. ${coveragePercent('balance')} %`;
@@ -607,7 +757,11 @@
         : selectedHours === 168
           ? 'últimos 7 días'
           : `últimos ${selectedHours} h`;
-      const metricLabel = selectedMetric === 'battery_energy' ? `${info.label} · capacidad actual` : info.label;
+      const metricLabel = selectedMetric === 'battery_energy'
+        ? `${info.label} · capacidad actual`
+        : ['grid_import', 'grid_export'].includes(selectedMetric)
+          ? `${info.label} · estimación sin batería`
+          : info.label;
       document.getElementById('chart-subtitle').textContent = `${metricLabel} · ${periodLabel}`;
       document.getElementById('legend-label').textContent = `${info.label} (${info.unit})`;
       document.getElementById('legend-line').style.background = info.color;
@@ -748,6 +902,8 @@
     });
     document.getElementById('sim-apply').addEventListener('click', saveSimulatorConfig);
     document.getElementById('sim-reset').addEventListener('click', resetSimulatorConfig);
+    document.getElementById('tariff-save').addEventListener('click', saveTariffConfig);
+    document.getElementById('tariff-reset').addEventListener('click', resetTariffConfig);
     window.addEventListener('resize', () => drawChart(latestReadings));
     const historyCanvas = document.getElementById('history-chart');
     const chartTooltip = document.getElementById('chart-tooltip');
@@ -796,6 +952,7 @@
     updateEnergy();
     updateDailyEnergy();
     loadSimulatorConfig();
+    loadTariffConfig();
     window.setInterval(refresh, 3000);
     window.setInterval(updateEnergy, 60000);
     window.setInterval(updateDailyEnergy, 300000);
