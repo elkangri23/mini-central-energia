@@ -26,6 +26,7 @@ MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
 STALE_AFTER_SECONDS = int(os.getenv("STALE_AFTER_SECONDS", "20"))
 DELAYED_AFTER_SECONDS = float(os.getenv("DELAYED_AFTER_SECONDS", "5"))
 FUTURE_TOLERANCE_SECONDS = float(os.getenv("FUTURE_TOLERANCE_SECONDS", "5"))
+BATTERY_CAPACITY_KWH = max(0.1, float(os.getenv("BATTERY_CAPACITY_KWH", "15")))
 ENERGY_WINDOW_HOURS = 24
 MAX_ENERGY_GAP_SECONDS = 120
 ENERGY_TIMEZONE = ZoneInfo(os.getenv("SIMULATOR_TIMEZONE", "Europe/Madrid"))
@@ -388,31 +389,6 @@ def calculate_daily_energy(days: int = 7) -> dict:
     query_end = now.astimezone(timezone.utc)
     query_start_iso = query_start.isoformat(timespec="milliseconds").replace("+00:00", "Z")
     query_end_iso = query_end.isoformat(timespec="milliseconds").replace("+00:00", "Z")
-    readings_by_metric = {}
-    with connect_database() as connection:
-        for metric in ("production", "consumption", "balance"):
-            if metric == "balance":
-                rows = connection.execute(
-                    """SELECT p.timestamp, p.value - c.value AS value
-                       FROM (
-                         SELECT timestamp, AVG(value) AS value FROM readings
-                         WHERE metric = 'production' AND timestamp >= ? AND timestamp <= ? GROUP BY timestamp
-                       ) AS p
-                       JOIN (
-                         SELECT timestamp, AVG(value) AS value FROM readings
-                         WHERE metric = 'consumption' AND timestamp >= ? AND timestamp <= ? GROUP BY timestamp
-                       ) AS c ON c.timestamp = p.timestamp
-                       ORDER BY p.timestamp ASC""",
-                    (query_start_iso, query_end_iso, query_start_iso, query_end_iso),
-                ).fetchall()
-            else:
-                rows = connection.execute(
-                    """SELECT timestamp, value FROM readings
-                       WHERE metric = ? AND timestamp >= ? AND timestamp <= ? ORDER BY timestamp ASC""",
-                    (metric, query_start_iso, query_end_iso),
-                ).fetchall()
-            readings_by_metric[metric] = rows
-
     result = []
     for bucket in buckets:
         result.append({
@@ -424,49 +400,71 @@ def calculate_daily_energy(days: int = 7) -> dict:
             },
         })
 
-    for metric, rows in readings_by_metric.items():
-        totals = [{"energy_kwh": 0.0, "covered_seconds": 0.0} for _ in buckets]
-        bucket_index = 0
-        previous = None
-        for row in rows:
-            current_time = datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00"))
-            current_value = float(row["value"])
-            if previous is not None:
-                previous_time, previous_value = previous
-                interval = (current_time - previous_time).total_seconds()
-                if 0 < interval <= MAX_ENERGY_GAP_SECONDS:
-                    segment_start = max(previous_time, buckets[0]["start"])
-                    segment_end = min(current_time, query_end)
-                    while bucket_index < len(buckets) and buckets[bucket_index]["end"] <= segment_start:
-                        bucket_index += 1
-                    index = bucket_index
-                    while index < len(buckets) and buckets[index]["start"] < segment_end:
-                        clipped_start = max(segment_start, buckets[index]["start"])
-                        clipped_end = min(segment_end, buckets[index]["end"])
-                        duration = (clipped_end - clipped_start).total_seconds()
-                        if duration > 0:
-                            start_ratio = (clipped_start - previous_time).total_seconds() / interval
-                            end_ratio = (clipped_end - previous_time).total_seconds() / interval
-                            start_value = previous_value + (current_value - previous_value) * start_ratio
-                            end_value = previous_value + (current_value - previous_value) * end_ratio
-                            totals[index]["energy_kwh"] += (start_value + end_value) * 0.5 * duration / 3600
-                            totals[index]["covered_seconds"] += duration
-                        if buckets[index]["end"] <= segment_end:
-                            index += 1
-                        else:
-                            break
-                    bucket_index = min(index, len(buckets) - 1)
-            previous = (current_time, current_value)
+    with connect_database() as connection:
+        for metric in ("production", "consumption", "balance"):
+            if metric == "balance":
+                cursor = connection.execute(
+                    """SELECT p.timestamp, p.value - c.value AS value
+                       FROM (
+                         SELECT timestamp, AVG(value) AS value FROM readings
+                         WHERE metric = 'production' AND timestamp >= ? AND timestamp <= ? GROUP BY timestamp
+                       ) AS p
+                       JOIN (
+                         SELECT timestamp, AVG(value) AS value FROM readings
+                         WHERE metric = 'consumption' AND timestamp >= ? AND timestamp <= ? GROUP BY timestamp
+                       ) AS c ON c.timestamp = p.timestamp
+                       ORDER BY p.timestamp ASC""",
+                    (query_start_iso, query_end_iso, query_start_iso, query_end_iso),
+                )
+            else:
+                cursor = connection.execute(
+                    """SELECT timestamp, value FROM readings
+                       WHERE metric = ? AND timestamp >= ? AND timestamp <= ? ORDER BY timestamp ASC""",
+                    (metric, query_start_iso, query_end_iso),
+                )
 
-        for index, total in enumerate(totals):
-            duration_seconds = total["covered_seconds"]
-            window_seconds = buckets[index]["duration_seconds"]
-            coverage = min(100.0, duration_seconds * 100 / window_seconds) if window_seconds else 0.0
-            result[index]["series"][metric] = {
-                "kwh": round(total["energy_kwh"], 3) if duration_seconds else None,
-                "coverage_percent": round(coverage, 1),
-                "covered_minutes": round(duration_seconds / 60, 1),
-            }
+            totals = [{"energy_kwh": 0.0, "covered_seconds": 0.0} for _ in buckets]
+            bucket_index = 0
+            previous = None
+            for row in cursor:
+                current_time = datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00"))
+                current_value = float(row["value"])
+                if previous is not None:
+                    previous_time, previous_value = previous
+                    interval = (current_time - previous_time).total_seconds()
+                    if 0 < interval <= MAX_ENERGY_GAP_SECONDS:
+                        segment_start = max(previous_time, buckets[0]["start"])
+                        segment_end = min(current_time, query_end)
+                        while bucket_index < len(buckets) and buckets[bucket_index]["end"] <= segment_start:
+                            bucket_index += 1
+                        index = bucket_index
+                        while index < len(buckets) and buckets[index]["start"] < segment_end:
+                            clipped_start = max(segment_start, buckets[index]["start"])
+                            clipped_end = min(segment_end, buckets[index]["end"])
+                            duration = (clipped_end - clipped_start).total_seconds()
+                            if duration > 0:
+                                start_ratio = (clipped_start - previous_time).total_seconds() / interval
+                                end_ratio = (clipped_end - previous_time).total_seconds() / interval
+                                start_value = previous_value + (current_value - previous_value) * start_ratio
+                                end_value = previous_value + (current_value - previous_value) * end_ratio
+                                totals[index]["energy_kwh"] += (start_value + end_value) * 0.5 * duration / 3600
+                                totals[index]["covered_seconds"] += duration
+                            if buckets[index]["end"] <= segment_end:
+                                index += 1
+                            else:
+                                break
+                        bucket_index = min(index, len(buckets) - 1)
+                previous = (current_time, current_value)
+
+            for index, total in enumerate(totals):
+                duration_seconds = total["covered_seconds"]
+                window_seconds = buckets[index]["duration_seconds"]
+                coverage = min(100.0, duration_seconds * 100 / window_seconds) if window_seconds else 0.0
+                result[index]["series"][metric] = {
+                    "kwh": round(total["energy_kwh"], 3) if duration_seconds else None,
+                    "coverage_percent": round(coverage, 1),
+                    "covered_minutes": round(duration_seconds / 60, 1),
+                }
 
     return {"timezone": str(ENERGY_TIMEZONE), "days": result, "max_gap_seconds": MAX_ENERGY_GAP_SECONDS}
 
@@ -497,6 +495,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.send_json(self.energy_payload())
         elif parsed.path == "/api/energy/daily":
             self.daily_energy_payload(parse_qs(parsed.query))
+        elif parsed.path == "/api/energy/daily.csv":
+            self.daily_energy_csv(parse_qs(parsed.query))
         elif parsed.path == "/" or parsed.path == "/index.html":
             self.serve_index()
         else:
@@ -634,6 +634,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         return {
             "mqtt_connected": connected,
             "simulator_paused": simulator_paused,
+            "battery_capacity_kwh": BATTERY_CAPACITY_KWH,
             "sources": sources,
             "ingestion": INGESTION_STATS.snapshot(),
             "stale_after_seconds": STALE_AFTER_SECONDS,
@@ -650,16 +651,88 @@ class DashboardHandler(BaseHTTPRequestHandler):
             },
         }
 
-    def daily_energy_payload(self, query: dict) -> None:
+    def parse_daily_days(self, query: dict) -> int | None:
         try:
             days = int(query.get("days", ["7"])[0])
         except ValueError:
             self.send_json({"error": "days debe ser un número entero"}, 400)
-            return
+            return None
         if not 1 <= days <= 31:
             self.send_json({"error": "days debe estar entre 1 y 31"}, 400)
+            return None
+        return days
+
+    def daily_energy_payload(self, query: dict) -> None:
+        days = self.parse_daily_days(query)
+        if days is None:
             return
         self.send_json(calculate_daily_energy(days))
+
+    def daily_energy_csv(self, query: dict) -> None:
+        days = self.parse_daily_days(query)
+        if days is None:
+            return
+        data = calculate_daily_energy(days)
+        output = io.StringIO(newline="")
+        writer = csv.writer(output, delimiter=";", lineterminator="\r\n")
+        writer.writerow([
+            "Fecha local", "Duración del día (h)",
+            "Producción (kWh)", "Cobertura producción (%)",
+            "Consumo (kWh)", "Cobertura consumo (%)",
+            "Balance neto (kWh)", "Cobertura balance (%)", "Zona horaria",
+        ])
+        def csv_number(value: object) -> str:
+            return "" if value is None else str(value).replace(".", ",")
+
+        totals = {
+            metric: {"kwh": 0.0, "has_data": False, "covered_hours": 0.0}
+            for metric in ("production", "consumption", "balance")
+        }
+        total_hours = 0.0
+        for day in data["days"]:
+            production = day["series"]["production"]
+            consumption = day["series"]["consumption"]
+            balance = day["series"]["balance"]
+            duration_hours = float(day["duration_hours"])
+            total_hours += duration_hours
+            for metric in totals:
+                series = day["series"][metric]
+                if series["kwh"] is not None:
+                    totals[metric]["kwh"] += float(series["kwh"])
+                    totals[metric]["has_data"] = True
+                totals[metric]["covered_hours"] += duration_hours * float(series["coverage_percent"]) / 100
+            writer.writerow([
+                day["date"],
+                csv_number(day["duration_hours"]),
+                csv_number(production["kwh"]), csv_number(production["coverage_percent"]),
+                csv_number(consumption["kwh"]), csv_number(consumption["coverage_percent"]),
+                csv_number(balance["kwh"]), csv_number(balance["coverage_percent"]),
+                data["timezone"],
+            ])
+        total_coverage = {
+            metric: round(values["covered_hours"] * 100 / total_hours, 1) if total_hours else 0.0
+            for metric, values in totals.items()
+        }
+        writer.writerow([
+            "TOTAL PERIODO",
+            csv_number(round(total_hours, 2)),
+            csv_number(round(totals["production"]["kwh"], 3)) if totals["production"]["has_data"] else "",
+            csv_number(total_coverage["production"]),
+            csv_number(round(totals["consumption"]["kwh"], 3)) if totals["consumption"]["has_data"] else "",
+            csv_number(total_coverage["consumption"]),
+            csv_number(round(totals["balance"]["kwh"], 3)) if totals["balance"]["has_data"] else "",
+            csv_number(total_coverage["balance"]),
+            data["timezone"],
+        ])
+        body = ("\ufeff" + output.getvalue()).encode("utf-8")
+        filename = f"energia-diaria-{days}d-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}Z.csv"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/csv; charset=utf-8")
+        self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
 
     def readings_payload(self, query: dict) -> None:
         metric = query.get("metric", [""])[0]

@@ -36,7 +36,7 @@
     .intro { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.6; }
     .topline { display: flex; justify-content: space-between; align-items: end; gap: 24px; margin-bottom: 27px; }
     .demo-badge { flex: 0 0 auto; color: #657166; background: #e9eee5; padding: 9px 12px; border-radius: 10px; font-size: 11px; font-weight: 600; }
-    .cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-bottom: 18px; }
+    .cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-bottom: 18px; }
     .card, .diagnostics-card, .chart-card, .foot-card { border: 1px solid var(--line); background: var(--paper); border-radius: 17px; box-shadow: 0 4px 18px #24372b05; }
     .card { padding: 20px 21px 17px; min-height: 146px; }
     .card-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
@@ -50,6 +50,12 @@
     .card-foot .dot { width: 6px; height: 6px; }
     .battery-track { width: 100%; height: 5px; margin-top: 11px; border-radius: 10px; background: #edf0e9; overflow: hidden; }
     .battery-fill { height: 100%; width: 0; border-radius: inherit; background: var(--green); transition: width .4s ease; }
+    .battery-fill.low { background: #d98643; }
+    .battery-fill.critical { background: #c94f43; }
+    .battery-alert { margin-left: auto; border-radius: 999px; padding: 3px 7px; font-size: 9px; font-weight: 700; }
+    .battery-alert:empty { display: none; }
+    .battery-alert.warning { background: #fcf0e5; color: #a45e29; }
+    .battery-alert.critical { background: #fae9e7; color: #a23c33; }
     .diagnostics-card { margin-bottom: 18px; padding: 18px 20px 20px; }
     .diagnostics-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 14px; }
     .diagnostics-title { margin: 0; font-size: 13px; letter-spacing: -.15px; }
@@ -83,6 +89,8 @@
     .energy-coverage { display: block; margin-top: 5px; color: #929a92; font-size: 10px; }
     .daily-energy { margin-bottom: 18px; padding: 18px 20px; border: 1px solid var(--line); border-radius: 17px; background: var(--paper); box-shadow: 0 4px 18px #24372b05; }
     .daily-table-wrap { overflow-x: auto; }
+    .daily-heading-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+    .daily-heading-tools select { border: 1px solid var(--line); border-radius: 9px; background: white; padding: 8px 10px; color: #355a40; font: inherit; font-size: 10px; font-weight: 650; }
     .daily-table { width: 100%; border-collapse: collapse; font-size: 11px; }
     .daily-table th, .daily-table td { padding: 10px 12px; border-bottom: 1px solid #edf0eb; text-align: right; white-space: nowrap; }
     .daily-table th { color: #778178; font-weight: 600; }
@@ -90,6 +98,8 @@
     .daily-table td:first-child { color: #4c5c50; font-weight: 620; }
     .daily-table td:last-child { color: #7d877f; font-size: 10px; }
     .daily-table tbody tr:last-child td { border-bottom: 0; }
+    .daily-table tfoot td { border-top: 2px solid #dfe7dd; border-bottom: 0; background: #f7faf6; color: #355a40; font-weight: 700; }
+    .daily-table tfoot td:last-child { color: #607466; font-weight: 600; }
     .chart-card { padding: 21px 22px 13px; }
     .chart-head { display: flex; justify-content: space-between; align-items: start; gap: 16px; }
     .chart-title { margin: 0; font-size: 16px; letter-spacing: -.35px; }
@@ -122,6 +132,7 @@
     .error-banner { display: none; margin-bottom: 17px; padding: 12px 15px; border: 1px solid #f1d4bf; border-radius: 11px; background: #fff7f0; color: #925f39; font-size: 12px; }
     .error-banner.visible { display: block; }
     @media (max-width: 1000px) {
+      .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .diagnostics-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
       .sim-control-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .energy-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -183,7 +194,8 @@
         <div class="card-top"><div class="card-label">Nivel de batería</div><div class="card-icon" aria-hidden="true">▰</div></div>
         <div class="card-value"><span id="battery-value">—</span><span>%</span></div>
         <div class="battery-track" aria-label="Carga de la batería"><div id="battery-fill" class="battery-fill"></div></div>
-        <div class="card-foot"><span id="battery-dot" class="dot"></span><span id="battery-age">Esperando primera lectura</span></div>
+        <div id="battery-energy" class="card-foot">Energía almacenada · esperando lectura</div>
+        <div class="card-foot"><span id="battery-dot" class="dot"></span><span id="battery-age">Esperando primera lectura</span><span id="battery-alert" class="battery-alert" role="status" aria-live="polite"></span></div>
       </article>
       <article class="card">
         <div class="card-top"><div class="card-label">Balance instantáneo</div><div class="card-icon" aria-hidden="true">±</div></div>
@@ -201,13 +213,14 @@
       </div>
     </section>
 
-    <section class="daily-energy" aria-label="Desglose diario de energía de los últimos siete días">
-      <div class="energy-heading"><h2 class="energy-title">Energía por día · últimos 7 días</h2><span id="daily-energy-note" class="energy-note">Calculando cobertura diaria…</span></div>
+    <section id="daily-energy-section" class="daily-energy" aria-label="Desglose diario de energía">
+      <div class="energy-heading"><h2 id="daily-energy-title" class="energy-title">Energía por día · últimos 7 días</h2><div class="daily-heading-tools"><span id="daily-energy-note" class="energy-note">Calculando cobertura diaria…</span><label class="sr-only" for="daily-energy-days">Periodo del desglose diario</label><select id="daily-energy-days"><option value="7">7 días</option><option value="14">14 días</option><option value="30">30 días</option></select><a id="daily-energy-csv" class="export-button" href="/api/energy/daily.csv?days=7" download>↓ CSV</a></div></div>
       <div class="daily-table-wrap">
         <table class="daily-table">
-          <caption class="sr-only">Producción, consumo, balance neto estimado y cobertura de cada día.</caption>
+          <caption class="sr-only">Producción, consumo, balance neto estimado y cobertura por día, con el total del periodo.</caption>
           <thead><tr><th scope="col">Día</th><th scope="col">Producción</th><th scope="col">Consumo</th><th scope="col">Balance</th><th scope="col">Cobertura</th></tr></thead>
           <tbody id="daily-energy-rows"><tr><td colspan="5">Cargando histórico diario…</td></tr></tbody>
+          <tfoot id="daily-energy-totals"></tfoot>
         </table>
       </div>
     </section>
@@ -283,17 +296,21 @@
       const params = new URLSearchParams(window.location.search);
       const metric = params.get('metric');
       const hours = Number(params.get('hours'));
+      const days = Number(params.get('days'));
       return {
         metric: Object.hasOwn(metrics, metric) ? metric : 'production',
         hours: [1, 6, 24, 168].includes(hours) ? hours : 24,
+        days: [7, 14, 30].includes(days) ? days : 7,
       };
     }
     const initialSelection = dashboardSelectionFromUrl();
     let selectedMetric = initialSelection.metric;
     let selectedHours = initialSelection.hours;
+    let selectedDailyDays = initialSelection.days;
     let latestReadings = [];
     let chartPoints = [];
     let keyboardPointIndex = 0;
+    let dailyEnergyRequestSequence = 0;
 
     function updateChartControls() {
       document.querySelectorAll('[data-metric]').forEach((button) => {
@@ -308,7 +325,15 @@
       const url = new URL(window.location.href);
       url.searchParams.set('metric', selectedMetric);
       url.searchParams.set('hours', String(selectedHours));
+      url.searchParams.set('days', String(selectedDailyDays));
       window.history.pushState(null, '', `${url.pathname}${url.search}${url.hash}`);
+    }
+
+    function updateDailyControls() {
+      document.getElementById('daily-energy-days').value = String(selectedDailyDays);
+      document.getElementById('daily-energy-title').textContent = `Energía por día · últimos ${selectedDailyDays} días`;
+      document.getElementById('daily-energy-section').setAttribute('aria-label', `Desglose diario de energía de los últimos ${selectedDailyDays} días`);
+      document.getElementById('daily-energy-csv').href = `/api/energy/daily.csv?days=${selectedDailyDays}`;
     }
 
     function relativeAge(seconds) {
@@ -330,7 +355,20 @@
         const info = metrics[metric];
         if (source.value != null) {
           document.getElementById(info.valueId).textContent = Number(source.value).toLocaleString('es-ES', { maximumFractionDigits: 1 });
-          if (metric === 'battery') document.getElementById('battery-fill').style.width = `${Math.max(0, Math.min(100, Number(source.value)))}%`;
+          if (metric === 'battery') {
+            const percentage = Number(source.value);
+            const capacity = Number(status.battery_capacity_kwh);
+            const storedKwh = percentage * capacity / 100;
+            const batteryFill = document.getElementById('battery-fill');
+            const batteryAlert = document.getElementById('battery-alert');
+            batteryFill.style.width = `${Math.max(0, Math.min(100, percentage))}%`;
+            batteryFill.classList.toggle('low', percentage < 20 && percentage >= 10);
+            batteryFill.classList.toggle('critical', percentage < 10);
+            batteryAlert.classList.toggle('warning', percentage < 20 && percentage >= 10);
+            batteryAlert.classList.toggle('critical', percentage < 10);
+            batteryAlert.textContent = percentage < 10 ? 'Carga crítica' : percentage < 20 ? 'Carga baja' : '';
+            document.getElementById('battery-energy').textContent = `Energía almacenada · ${storedKwh.toLocaleString('es-ES', { maximumFractionDigits: 2 })} / ${capacity.toLocaleString('es-ES', { maximumFractionDigits: 1 })} kWh estimados`;
+          }
         }
         const dot = document.getElementById(`${metric}-dot`);
         dot.className = `dot ${source.online ? 'online' : 'offline'}`;
@@ -469,14 +507,20 @@
     }
 
     async function updateDailyEnergy() {
+      const requestSequence = ++dailyEnergyRequestSequence;
       const note = document.getElementById('daily-energy-note');
       const rows = document.getElementById('daily-energy-rows');
       try {
-        const response = await fetch('/api/energy/daily?days=7', { cache: 'no-store' });
+        const response = await fetch(`/api/energy/daily?days=${selectedDailyDays}`, { cache: 'no-store' });
         const data = await response.json();
+        if (requestSequence !== dailyEnergyRequestSequence) return;
         if (!response.ok) throw new Error(data.error || 'No se pudo calcular la energía diaria');
         rows.replaceChildren();
+        const totals = Object.fromEntries(['production', 'consumption', 'balance'].map((metric) => [metric, { kwh: 0, hasData: false, coveredHours: 0 }]));
+        let periodHours = 0;
         for (const day of data.days) {
+          const durationHours = Number(day.duration_hours);
+          periodHours += durationHours;
           const row = document.createElement('tr');
           const date = document.createElement('td');
           date.textContent = new Date(`${day.date}T12:00:00`).toLocaleDateString('es-ES', { weekday: 'short', day: '2-digit', month: 'short' });
@@ -484,6 +528,11 @@
           for (const metric of ['production', 'consumption', 'balance']) {
             const cell = document.createElement('td');
             const value = day.series[metric].kwh;
+            if (value != null) {
+              totals[metric].kwh += Number(value);
+              totals[metric].hasData = true;
+            }
+            totals[metric].coveredHours += durationHours * Number(day.series[metric].coverage_percent) / 100;
             cell.textContent = value == null
               ? '—'
               : `${metric === 'balance' && value > 0 ? '+' : ''}${Number(value).toLocaleString('es-ES', { maximumFractionDigits: 2 })} kWh`;
@@ -494,8 +543,26 @@
           row.append(coverage);
           rows.append(row);
         }
+        const totalRow = document.createElement('tr');
+        const totalLabel = document.createElement('td');
+        totalLabel.textContent = 'Total periodo';
+        totalRow.append(totalLabel);
+        for (const metric of ['production', 'consumption', 'balance']) {
+          const cell = document.createElement('td');
+          const total = totals[metric];
+          cell.textContent = total.hasData
+            ? `${metric === 'balance' && total.kwh > 0 ? '+' : ''}${total.kwh.toLocaleString('es-ES', { maximumFractionDigits: 2 })} kWh`
+            : '—';
+          totalRow.append(cell);
+        }
+        const totalCoverage = document.createElement('td');
+        const coveragePercent = (metric) => periodHours ? (totals[metric].coveredHours * 100 / periodHours).toLocaleString('es-ES', { maximumFractionDigits: 1 }) : '0';
+        totalCoverage.textContent = `Prod. ${coveragePercent('production')} % · Cons. ${coveragePercent('consumption')} % · Bal. ${coveragePercent('balance')} %`;
+        totalRow.append(totalCoverage);
+        document.getElementById('daily-energy-totals').replaceChildren(totalRow);
         note.textContent = `Zona ${data.timezone} · huecos mayores de ${data.max_gap_seconds} s omitidos`;
       } catch (error) {
+        if (requestSequence !== dailyEnergyRequestSequence) return;
         note.textContent = 'No se pudo calcular el desglose diario; reintentando…';
       }
     }
@@ -618,12 +685,21 @@
       syncDashboardUrl();
       refresh();
     }));
+    document.getElementById('daily-energy-days').addEventListener('change', (event) => {
+      selectedDailyDays = Number(event.target.value);
+      updateDailyControls();
+      syncDashboardUrl();
+      updateDailyEnergy();
+    });
     window.addEventListener('popstate', () => {
       const selection = dashboardSelectionFromUrl();
       selectedMetric = selection.metric;
       selectedHours = selection.hours;
+      selectedDailyDays = selection.days;
       updateChartControls();
+      updateDailyControls();
       refresh();
+      updateDailyEnergy();
     });
     document.getElementById('copy-view-link').addEventListener('click', async () => {
       const button = document.getElementById('copy-view-link');
@@ -679,6 +755,7 @@
     });
     historyCanvas.addEventListener('pointerleave', () => { chartTooltip.hidden = true; });
     updateChartControls();
+    updateDailyControls();
     refresh();
     updateEnergy();
     updateDailyEnergy();
