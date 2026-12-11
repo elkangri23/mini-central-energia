@@ -238,7 +238,7 @@
         <label class="sim-control-field">Precio de importación (€/kWh)<input id="tariff-import-price" type="number" min="0" max="10" step="any" value="0.25"></label>
         <label class="sim-control-field">Compensación de excedentes (€/kWh)<input id="tariff-export-price" type="number" min="0" max="10" step="any" value="0.07"></label>
       </div>
-      <div class="sim-control-actions"><button id="tariff-save" type="button">Guardar tarifas</button><button id="tariff-reset" class="secondary" type="button" disabled>Restablecer valores iniciales</button><a class="export-button" href="/api/tariff.csv" download>Descargar historial CSV</a><span id="tariff-status" class="sim-control-status" role="status">Cargando tarifas…</span></div>
+      <div class="sim-control-actions"><button id="tariff-save" type="button" disabled>Guardar tarifas</button><button id="tariff-reset" class="secondary" type="button" disabled>Restablecer valores iniciales</button><a class="export-button" href="/api/tariff.csv" download>Descargar historial CSV</a><span id="tariff-status" class="sim-control-status" role="status">Cargando tarifas…</span></div>
       <div class="tariff-history" aria-label="Historial de tarifas"><strong>Cambios recientes</strong><ol id="tariff-history-list"><li>Cargando historial…</li></ol></div>
     </section>
 
@@ -285,14 +285,14 @@
         <label class="sim-control-field">Escala del consumo (0,1–10)<input id="sim-consumption-scale" type="number" min="0.1" max="10" step="any" value="1"></label>
         <label class="sim-control-field">Latitud (°)<input id="sim-latitude" type="number" min="-90" max="90" step="any" value="40.4168"></label>
       </div>
-      <div class="sim-control-actions"><button id="sim-apply" type="button">Aplicar configuración</button><button id="sim-reset" class="secondary" type="button" disabled>Restablecer valores iniciales</button><span id="sim-control-status" class="sim-control-status" role="status">Cargando configuración…</span></div>
+      <div class="sim-control-actions"><button id="sim-apply" type="button" disabled>Aplicar configuración</button><button id="sim-reset" class="secondary" type="button" disabled>Restablecer valores iniciales</button><span id="sim-control-status" class="sim-control-status" role="status">Cargando configuración…</span></div>
     </section>
 
     <section class="chart-card" aria-label="Histórico de mediciones">
       <div class="chart-head">
         <div><h2 class="chart-title">Histórico</h2><p id="chart-subtitle" class="chart-subtitle">Producción solar · últimos 24 h</p></div>
         <div class="controls">
-          <button id="copy-view-link" class="export-button" type="button">Copiar vista</button>
+          <button id="copy-view-link" class="export-button" type="button">Copiar vista</button><span id="copy-view-status" class="sr-only" role="status" aria-live="polite"></span>
           <a id="export-csv" class="export-button" href="/api/export.csv?metric=production&amp;hours=24" download>CSV periodo</a>
           <a id="export-all-csv" class="export-button" href="/api/export.csv?metric=production&amp;all=1" aria-label="Descargar todo el histórico de esta magnitud en CSV" title="Todo el histórico de la magnitud seleccionada" download>Todo CSV</a>
           <button id="export-chart-png" class="export-button" type="button" aria-label="Descargar el gráfico actual como PNG" disabled>PNG gráfico</button>
@@ -511,7 +511,7 @@
       const anySourceOnline = Object.values(status.sources).some((source) => source.online);
       document.getElementById('flow-copy').textContent = !status.mqtt_connected
         ? status.simulator_paused
-          ? 'Broker MQTT desconectado y simulador pausado. El ingestor intentará reconectar al broker.'
+          ? 'Broker MQTT desconectado y simulador pausado. Los procesos intentarán reconectar, pero las publicaciones seguirán detenidas.'
           : 'Broker MQTT desconectado. El ingestor y el simulador intentarán reconectar; las lecturas previas se conservan.'
         : status.simulator_paused
           ? 'Simulador pausado desde el panel. Reanuda las publicaciones en Experimentos del simulador.'
@@ -608,6 +608,9 @@
         simulatorConfigRetryTimer = null;
       }
       const status = document.getElementById('sim-control-status');
+      const simulatorSection = document.querySelector('section[aria-label="Controles del simulador"]');
+      const simulatorFields = [...simulatorSection.querySelectorAll('input, select')];
+      simulatorFields.forEach((field) => { field.disabled = true; });
       try {
         const response = await fetchWithTimeout('/api/simulator/config', { cache: 'no-store' });
         const config = await response.json();
@@ -615,6 +618,8 @@
         simulatorDefaultConfig = config.defaults;
         document.getElementById('sim-reset').disabled = !simulatorDefaultConfig;
         showSimulatorConfig(config);
+        document.getElementById('sim-apply').disabled = !simulatorDefaultConfig;
+        simulatorFields.forEach((field) => { field.disabled = !simulatorDefaultConfig; });
         status.textContent = config.mqtt_connected ? 'Simulador conectado por MQTT' : 'Broker MQTT desconectado';
       } catch (error) {
         status.textContent = 'No se pudo leer la configuración; se reintentará en unos segundos.';
@@ -628,6 +633,7 @@
     }
 
     async function saveSimulatorConfig() {
+      if (!simulatorDefaultConfig || !simulatorDisplayedConfig) return;
       const button = document.getElementById('sim-apply');
       const resetButton = document.getElementById('sim-reset');
       const status = document.getElementById('sim-control-status');
@@ -661,7 +667,7 @@
       } catch (error) {
         status.textContent = error.message;
       } finally {
-        button.disabled = false;
+        button.disabled = !simulatorDefaultConfig;
         resetButton.disabled = !simulatorDefaultConfig;
         simulatorFields.forEach((field) => { field.disabled = false; });
       }
@@ -717,6 +723,11 @@
         tariffConfigRetryTimer = null;
       }
       const status = document.getElementById('tariff-status');
+      const tariffFields = [
+        document.getElementById('tariff-import-price'),
+        document.getElementById('tariff-export-price'),
+      ];
+      tariffFields.forEach((field) => { field.disabled = true; });
       try {
         const response = await fetchWithTimeout('/api/tariff', { cache: 'no-store' });
         const result = await response.json();
@@ -725,6 +736,8 @@
         showTariffConfig(result.tariff);
         showTariffHistory(result.history || []);
         document.getElementById('tariff-reset').disabled = !tariffDefaultConfig;
+        document.getElementById('tariff-save').disabled = !tariffDefaultConfig;
+        tariffFields.forEach((field) => { field.disabled = !tariffDefaultConfig; });
         status.textContent = 'Tarifas listas';
       } catch (error) {
         status.textContent = 'No se pudieron leer las tarifas; se reintentará en unos segundos.';
@@ -738,6 +751,7 @@
     }
 
     async function saveTariffConfig() {
+      if (!tariffDefaultConfig || !tariffDisplayedConfig) return;
       const saveButton = document.getElementById('tariff-save');
       const resetButton = document.getElementById('tariff-reset');
       const status = document.getElementById('tariff-status');
@@ -775,7 +789,7 @@
       } catch (error) {
         status.textContent = error.message;
       } finally {
-        saveButton.disabled = false;
+        saveButton.disabled = !tariffDefaultConfig;
         resetButton.disabled = !tariffDefaultConfig;
         tariffFields.forEach((field) => { field.disabled = false; });
       }
@@ -811,7 +825,8 @@
             balanceValue.classList.toggle('energy-balance-negative', series.kwh != null && series.kwh < -0.001);
           }
           const covered = Number(series.covered_minutes).toLocaleString('es-ES', { maximumFractionDigits: 0 });
-          document.getElementById(`energy-${metric}-coverage`).textContent = `Cobertura ${Number(series.coverage_percent).toLocaleString('es-ES')} % · ${covered} min de 1.440`;
+          const readingCount = Number(series.reading_count).toLocaleString('es-ES');
+          document.getElementById(`energy-${metric}-coverage`).textContent = `Cobertura ${Number(series.coverage_percent).toLocaleString('es-ES')} % · ${covered} min de 1.440 · ${readingCount} lecturas`;
         }
         for (const [metric, key] of [['grid-import', 'grid_import_kwh'], ['grid-export', 'grid_export_kwh']]) {
           const balance = data.series.balance;
@@ -886,7 +901,7 @@
               totals[metric].kwh += Number(value);
               totals[metric].hasData = true;
             }
-            totals[metric].coveredHours += durationHours * Number(day.series[metric].coverage_percent) / 100;
+            totals[metric].coveredHours += Number(day.series[metric].covered_minutes) / 60;
             cell.textContent = value == null
               ? '—'
               : `${metric === 'balance' && value > 0 ? '+' : ''}${Number(value).toLocaleString('es-ES', { maximumFractionDigits: 2 })} kWh`;
@@ -1140,13 +1155,19 @@
     });
     document.getElementById('copy-view-link').addEventListener('click', async () => {
       const button = document.getElementById('copy-view-link');
+      const status = document.getElementById('copy-view-status');
       try {
         await copyTextToClipboard(window.location.href);
         button.textContent = 'Enlace copiado';
+        status.textContent = 'Enlace de la vista copiado al portapapeles.';
       } catch (error) {
         button.textContent = 'Copia la URL del navegador';
+        status.textContent = 'No se pudo copiar. Copia la URL desde la barra del navegador.';
       }
-      window.setTimeout(() => { button.textContent = 'Copiar vista'; }, 2200);
+      window.setTimeout(() => {
+        button.textContent = 'Copiar vista';
+        status.textContent = '';
+      }, 2200);
     });
     document.getElementById('sim-apply').addEventListener('click', saveSimulatorConfig);
     document.getElementById('sim-reset').addEventListener('click', resetSimulatorConfig);

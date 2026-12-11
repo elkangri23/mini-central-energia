@@ -7,6 +7,7 @@ import io
 import json
 import math
 import os
+import signal
 import sqlite3
 import threading
 from datetime import datetime, timedelta, timezone
@@ -225,7 +226,7 @@ def initialize_database() -> None:
             with _simulator_control_lock:
                 SIMULATOR_CONTROL.update(config)
             print("Ingestor: configuración del simulador recuperada de SQLite", flush=True)
-        except (json.JSONDecodeError, TypeError, ValueError, OverflowError) as error:
+        except (json.JSONDecodeError, RecursionError, TypeError, ValueError, OverflowError) as error:
             print(f"Ingestor: configuración guardada no válida ({error}); se usarán los valores iniciales", flush=True)
     if saved_tariff_history:
         history = [dict(row) for row in saved_tariff_history]
@@ -239,7 +240,7 @@ def initialize_database() -> None:
         if saved_tariff is not None:
             try:
                 current_tariff = validate_tariff_config(json.loads(saved_tariff["setting_value"]))
-            except (json.JSONDecodeError, TypeError, ValueError, OverflowError) as error:
+            except (json.JSONDecodeError, RecursionError, TypeError, ValueError, OverflowError) as error:
                 print(f"Ingestor: tarifas guardadas no válidas ({error}); se usarán las iniciales", flush=True)
         baseline_at = first_reading["timestamp"] if first_reading and first_reading["timestamp"] else datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
         baseline = {"effective_at": baseline_at, **current_tariff}
@@ -433,7 +434,7 @@ def mqtt_on_message(client, userdata, message) -> None:
     except (sqlite3.Error, OSError) as error:
         INGESTION_STATS.storage_error()
         print(f"MQTT: error al guardar {message.topic}: {error}", flush=True)
-    except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError, OverflowError) as error:
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError, TypeError, ValueError, OverflowError) as error:
         INGESTION_STATS.message_invalid()
         print(f"MQTT: lectura descartada en {message.topic}: {error}", flush=True)
         acknowledge_message(client, message)
@@ -644,9 +645,9 @@ def calculate_energy(metric: str, tariff_history: list[dict] | None = None) -> d
     if metric == "balance":
         result["grid_import_kwh"] = round(imported_kwh, 3) if covered_seconds else None
         result["grid_export_kwh"] = round(exported_kwh, 3) if covered_seconds else None
-        result["estimated_import_cost_eur"] = round(import_cost, 2) if covered_seconds else None
-        result["estimated_export_credit_eur"] = round(export_credit, 2) if covered_seconds else None
-        result["estimated_net_cost_eur"] = round(import_cost - export_credit, 2) if covered_seconds else None
+        result["estimated_import_cost_eur"] = round(import_cost, 6) if covered_seconds else None
+        result["estimated_export_credit_eur"] = round(export_credit, 6) if covered_seconds else None
+        result["estimated_net_cost_eur"] = round(import_cost - export_credit, 6) if covered_seconds else None
     return result
 
 
@@ -678,7 +679,7 @@ def calculate_daily_energy(days: int = 7) -> dict:
     for bucket in buckets:
         result.append({
             "date": bucket["date"],
-            "duration_hours": round(bucket["duration_seconds"] / 3600, 2),
+            "duration_hours": round(bucket["duration_seconds"] / 3600, 6),
             "series": {
                 metric: {"kwh": None, "coverage_percent": 0.0, "covered_minutes": 0.0}
                 for metric in ("production", "consumption", "balance", "grid_import", "grid_export")
@@ -778,9 +779,9 @@ def calculate_daily_energy(days: int = 7) -> dict:
                         }
                     import_cost = total["import_cost_eur"]
                     export_credit = total["export_credit_eur"]
-                    result[index]["estimated_import_cost_eur"] = round(import_cost, 2) if duration_seconds else None
-                    result[index]["estimated_export_credit_eur"] = round(export_credit, 2) if duration_seconds else None
-                    result[index]["estimated_net_cost_eur"] = round(import_cost - export_credit, 2) if duration_seconds else None
+                    result[index]["estimated_import_cost_eur"] = round(import_cost, 6) if duration_seconds else None
+                    result[index]["estimated_export_credit_eur"] = round(export_credit, 6) if duration_seconds else None
+                    result[index]["estimated_net_cost_eur"] = round(import_cost - export_credit, 6) if duration_seconds else None
                     imported_kwh = total["grid_import_kwh"]
                     exported_kwh = total["grid_export_kwh"]
                     result[index]["effective_import_eur_kwh"] = round(import_cost / imported_kwh, 6) if imported_kwh > 0 else None
@@ -849,13 +850,36 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if parsed.path not in ("/api/simulator/config", "/api/tariff"):
             self.send_json({"error": "No encontrado"}, 404)
             return
+        origin = self.headers.get("Origin")
+        if origin:
+            try:
+                parsed_origin = urlparse(origin)
+            except ValueError:
+                parsed_origin = None
+            request_host = self.headers.get("Host", "")
+            request_scheme = self.headers.get("X-Forwarded-Proto", "http").split(",", 1)[0].strip().lower()
+            if (
+                parsed_origin is None
+                or not request_host
+                or parsed_origin.scheme != request_scheme
+                or parsed_origin.netloc.casefold() != request_host.casefold()
+            ):
+                self.send_json({"error": "El origen de la solicitud no está permitido"}, 403)
+                return
+        content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+        if content_type != "application/json":
+            self.send_json({"error": "Content-Type debe ser application/json"}, 415)
+            return
         try:
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError:
             self.send_json({"error": "Content-Length no válido"}, 400)
             return
-        if length <= 0 or length > 4096:
-            self.send_json({"error": "El cuerpo debe tener entre 1 y 4096 bytes"}, 400)
+        if length <= 0:
+            self.send_json({"error": "El cuerpo JSON no puede estar vacío"}, 400)
+            return
+        if length > 4096:
+            self.send_json({"error": "El cuerpo no puede superar los 4096 bytes"}, 413)
             return
         try:
             payload = json.loads(self.rfile.read(length).decode("utf-8"))
@@ -882,7 +906,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     return
                 with _simulator_control_lock:
                     SIMULATOR_CONTROL.update(config)
-        except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError) as error:
+        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError, TypeError, ValueError) as error:
             self.send_json({"error": str(error)}, 400)
             return
         with _mqtt_lock:
@@ -1107,7 +1131,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 if series["kwh"] is not None:
                     totals[metric]["kwh"] += float(series["kwh"])
                     totals[metric]["has_data"] = True
-                totals[metric]["covered_hours"] += duration_hours * float(series["coverage_percent"]) / 100
+                totals[metric]["covered_hours"] += float(series["covered_minutes"]) / 60
             if day["estimated_import_cost_eur"] is not None:
                 tariff_cost_totals["import"] += float(day["estimated_import_cost_eur"])
             if day["estimated_export_credit_eur"] is not None:
@@ -1135,7 +1159,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         }
         writer.writerow([
             "TOTAL PERIODO",
-            csv_number(round(total_hours, 2)),
+            csv_number(round(total_hours, 6)),
             csv_number(round(totals["production"]["kwh"], 3)) if totals["production"]["has_data"] else "",
             csv_number(total_coverage["production"]),
             csv_number(round(totals["consumption"]["kwh"], 3)) if totals["consumption"]["has_data"] else "",
@@ -1327,6 +1351,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
         print(f"HTTP: {args[0]}", flush=True)
 
 
+def handle_termination_signal(_signum, _frame) -> None:
+    raise KeyboardInterrupt
+
+
 def main() -> None:
     global _mqtt_client
     initialize_database()
@@ -1344,6 +1372,7 @@ def main() -> None:
     client.loop_start()
     server = ThreadingHTTPServer(("0.0.0.0", HTTP_PORT), DashboardHandler)
     print(f"Panel disponible en http://localhost:{HTTP_PORT}", flush=True)
+    signal.signal(signal.SIGTERM, handle_termination_signal)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

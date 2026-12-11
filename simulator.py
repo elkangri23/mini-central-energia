@@ -147,7 +147,7 @@ def on_message(client, userdata, message) -> None:
                 "latitude": float(latitude),
             })
         print(f"Simulador: configuración actualizada {control}", flush=True)
-    except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError, OverflowError) as error:
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError, TypeError, ValueError, OverflowError) as error:
         print(f"Simulador: configuración descartada ({error})", flush=True)
 
 
@@ -223,7 +223,7 @@ def load_battery_state() -> float:
         return min(100.0, max(0.0, float(battery)))
     except FileNotFoundError:
         print("Simulador: sin estado previo; batería inicial al 64 %", flush=True)
-    except (OSError, json.JSONDecodeError, TypeError, ValueError, OverflowError) as error:
+    except (OSError, json.JSONDecodeError, RecursionError, TypeError, ValueError, OverflowError) as error:
         print(f"Simulador: no se pudo leer el estado ({error}); batería inicial al 64 %", flush=True)
     return 64.0
 
