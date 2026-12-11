@@ -15,6 +15,7 @@ services:
     environment:
       MQTT_HOST: broker
       MQTT_PORT: "1883"
+      HTTP_PORT: "${HTTP_PORT:-8000}"
       DATABASE_PATH: /data/energy.db
       STALE_AFTER_SECONDS: "20"
       DELAYED_AFTER_SECONDS: "5"
@@ -24,6 +25,8 @@ services:
       BATTERY_CAPACITY_KWH: "${BATTERY_CAPACITY_KWH:-15}"
       BATTERY_CHARGE_EFFICIENCY: "${BATTERY_CHARGE_EFFICIENCY:-0.95}"
       BATTERY_DISCHARGE_EFFICIENCY: "${BATTERY_DISCHARGE_EFFICIENCY:-0.95}"
+      BATTERY_MIN_SOC_PERCENT: "${BATTERY_MIN_SOC_PERCENT:-8}"
+      BATTERY_MAX_SOC_PERCENT: "${BATTERY_MAX_SOC_PERCENT:-95}"
       GRID_IMPORT_PRICE_EUR_KWH: "${GRID_IMPORT_PRICE_EUR_KWH:-0.25}"
       GRID_EXPORT_PRICE_EUR_KWH: "${GRID_EXPORT_PRICE_EUR_KWH:-0.07}"
       SIMULATOR_DUPLICATE_EVERY: "${SIMULATOR_DUPLICATE_EVERY:-0}"
@@ -34,13 +37,13 @@ services:
       SIMULATOR_SOLAR_PEAK_KW: "${SIMULATOR_SOLAR_PEAK_KW:-5.2}"
       SIMULATOR_CONSUMPTION_SCALE: "${SIMULATOR_CONSUMPTION_SCALE:-1.0}"
     ports:
-      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:${HTTP_PORT:-8000}:${HTTP_PORT:-8000}"
     volumes:
       - energy-data:/data
     depends_on:
       - broker
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2).read()"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:${HTTP_PORT:-8000}/healthz', timeout=2).read()"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -61,6 +64,8 @@ services:
       BATTERY_CAPACITY_KWH: "${BATTERY_CAPACITY_KWH:-15}"
       BATTERY_CHARGE_EFFICIENCY: "${BATTERY_CHARGE_EFFICIENCY:-0.95}"
       BATTERY_DISCHARGE_EFFICIENCY: "${BATTERY_DISCHARGE_EFFICIENCY:-0.95}"
+      BATTERY_MIN_SOC_PERCENT: "${BATTERY_MIN_SOC_PERCENT:-8}"
+      BATTERY_MAX_SOC_PERCENT: "${BATTERY_MAX_SOC_PERCENT:-95}"
       SIMULATOR_STATE_PATH: /state/battery.json
       SIMULATOR_DUPLICATE_EVERY: "${SIMULATOR_DUPLICATE_EVERY:-0}"
       SIMULATOR_DELAY_EVERY: "${SIMULATOR_DELAY_EVERY:-0}"

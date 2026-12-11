@@ -19,10 +19,19 @@ from paho.mqtt.enums import CallbackAPIVersion
 
 MQTT_HOST = os.getenv("MQTT_HOST", "localhost")
 MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
-INTERVAL = max(1, float(os.getenv("SIMULATOR_INTERVAL_SECONDS", "3")))
+if not 1 <= MQTT_PORT <= 65535:
+    raise ValueError("MQTT_PORT debe estar entre 1 y 65535")
+SIMULATOR_INTERVAL_SECONDS = float(os.getenv("SIMULATOR_INTERVAL_SECONDS", "3"))
+if not math.isfinite(SIMULATOR_INTERVAL_SECONDS):
+    raise ValueError("SIMULATOR_INTERVAL_SECONDS debe ser un valor finito")
+INTERVAL = max(1.0, SIMULATOR_INTERVAL_SECONDS)
 BATTERY_CAPACITY_KWH = min(1000.0, max(0.1, float(os.getenv("BATTERY_CAPACITY_KWH", "15"))))
 BATTERY_CHARGE_EFFICIENCY = min(1.0, max(0.1, float(os.getenv("BATTERY_CHARGE_EFFICIENCY", "0.95"))))
 BATTERY_DISCHARGE_EFFICIENCY = min(1.0, max(0.1, float(os.getenv("BATTERY_DISCHARGE_EFFICIENCY", "0.95"))))
+BATTERY_MIN_SOC_PERCENT = min(99.0, max(0.0, float(os.getenv("BATTERY_MIN_SOC_PERCENT", "8"))))
+BATTERY_MAX_SOC_PERCENT = min(100.0, max(1.0, float(os.getenv("BATTERY_MAX_SOC_PERCENT", "95"))))
+if BATTERY_MIN_SOC_PERCENT >= BATTERY_MAX_SOC_PERCENT:
+    raise ValueError("BATTERY_MIN_SOC_PERCENT debe ser menor que BATTERY_MAX_SOC_PERCENT")
 DUPLICATE_EVERY = max(0, int(os.getenv("SIMULATOR_DUPLICATE_EVERY", "0")))
 DELAY_EVERY = max(0, int(os.getenv("SIMULATOR_DELAY_EVERY", "0")))
 DELAY_SECONDS = max(0.0, float(os.getenv("SIMULATOR_DELAY_SECONDS", "8")))
@@ -46,6 +55,8 @@ control = {
     "battery_capacity_kwh": BATTERY_CAPACITY_KWH,
     "battery_charge_efficiency": BATTERY_CHARGE_EFFICIENCY,
     "battery_discharge_efficiency": BATTERY_DISCHARGE_EFFICIENCY,
+    "battery_min_soc_percent": BATTERY_MIN_SOC_PERCENT,
+    "battery_max_soc_percent": BATTERY_MAX_SOC_PERCENT,
     "duplicate_every": DUPLICATE_EVERY,
     "delay_every": DELAY_EVERY,
     "delay_seconds": DELAY_SECONDS,
@@ -76,6 +87,8 @@ def on_message(client, userdata, message) -> None:
         battery_capacity_kwh = payload.get("battery_capacity_kwh", control["battery_capacity_kwh"])
         battery_charge_efficiency = payload.get("battery_charge_efficiency", control["battery_charge_efficiency"])
         battery_discharge_efficiency = payload.get("battery_discharge_efficiency", control["battery_discharge_efficiency"])
+        battery_min_soc_percent = payload.get("battery_min_soc_percent", control["battery_min_soc_percent"])
+        battery_max_soc_percent = payload.get("battery_max_soc_percent", control["battery_max_soc_percent"])
         duplicate_every = payload.get("duplicate_every")
         delay_every = payload.get("delay_every")
         delay_seconds = payload.get("delay_seconds")
@@ -92,6 +105,12 @@ def on_message(client, userdata, message) -> None:
             raise ValueError("battery_charge_efficiency fuera de rango")
         if isinstance(battery_discharge_efficiency, bool) or not isinstance(battery_discharge_efficiency, (int, float)) or not math.isfinite(battery_discharge_efficiency) or not 0.1 <= battery_discharge_efficiency <= 1:
             raise ValueError("battery_discharge_efficiency fuera de rango")
+        if isinstance(battery_min_soc_percent, bool) or not isinstance(battery_min_soc_percent, (int, float)) or not math.isfinite(battery_min_soc_percent) or not 0 <= battery_min_soc_percent <= 99:
+            raise ValueError("battery_min_soc_percent fuera de rango")
+        if isinstance(battery_max_soc_percent, bool) or not isinstance(battery_max_soc_percent, (int, float)) or not math.isfinite(battery_max_soc_percent) or not 1 <= battery_max_soc_percent <= 100:
+            raise ValueError("battery_max_soc_percent fuera de rango")
+        if battery_min_soc_percent >= battery_max_soc_percent:
+            raise ValueError("battery_min_soc_percent debe ser menor que battery_max_soc_percent")
         if isinstance(duplicate_every, bool) or not isinstance(duplicate_every, int) or not 0 <= duplicate_every <= 10000:
             raise ValueError("duplicate_every fuera de rango")
         if isinstance(delay_every, bool) or not isinstance(delay_every, int) or not 0 <= delay_every <= 10000:
@@ -114,6 +133,8 @@ def on_message(client, userdata, message) -> None:
                 "battery_capacity_kwh": float(battery_capacity_kwh),
                 "battery_charge_efficiency": float(battery_charge_efficiency),
                 "battery_discharge_efficiency": float(battery_discharge_efficiency),
+                "battery_min_soc_percent": float(battery_min_soc_percent),
+                "battery_max_soc_percent": float(battery_max_soc_percent),
                 "duplicate_every": duplicate_every,
                 "delay_every": delay_every,
                 "delay_seconds": float(delay_seconds),
@@ -147,6 +168,9 @@ def make_readings(
     battery_capacity_kwh: float = BATTERY_CAPACITY_KWH,
     battery_charge_efficiency: float = BATTERY_CHARGE_EFFICIENCY,
     battery_discharge_efficiency: float = BATTERY_DISCHARGE_EFFICIENCY,
+    battery_min_soc_percent: float = BATTERY_MIN_SOC_PERCENT,
+    battery_max_soc_percent: float = BATTERY_MAX_SOC_PERCENT,
+    elapsed_seconds: float = INTERVAL,
 ) -> tuple[dict[str, float], float]:
     now = datetime.now(SIMULATOR_TIMEZONE)
     hour = now.hour + now.minute / 60 + now.second / 3600
@@ -172,13 +196,13 @@ def make_readings(
     evening_peak = math.exp(-((hour - 20) / 2.2) ** 2)
     household_load = 0.58 + 0.65 * morning_peak + 1.15 * evening_peak + random.uniform(-0.12, 0.12)
     consumption = min(30.0, max(0.1, household_load * consumption_scale))
-    net_energy_kwh = (production - consumption) * INTERVAL / 3600
+    net_energy_kwh = (production - consumption) * elapsed_seconds / 3600
     battery_change = (
         net_energy_kwh * battery_charge_efficiency
         if net_energy_kwh >= 0
         else net_energy_kwh / battery_discharge_efficiency
     )
-    battery = min(95.0, max(12.0, battery + battery_change / battery_capacity_kwh * 100))
+    battery = min(battery_max_soc_percent, max(battery_min_soc_percent, battery + battery_change / battery_capacity_kwh * 100))
     return {
         "production": round(production, 2),
         "consumption": round(consumption, 2),
@@ -194,7 +218,7 @@ def load_battery_state() -> float:
         battery = state.get("battery_percent")
         if isinstance(battery, bool) or not isinstance(battery, (int, float)) or not math.isfinite(battery):
             raise ValueError("battery_percent no es un número finito")
-        return min(95.0, max(12.0, float(battery)))
+        return min(100.0, max(0.0, float(battery)))
     except FileNotFoundError:
         print("Simulador: sin estado previo; batería inicial al 64 %", flush=True)
     except (OSError, json.JSONDecodeError, TypeError, ValueError, OverflowError) as error:
@@ -223,6 +247,7 @@ def main() -> None:
     client.loop_start()
     battery = load_battery_state()
     cycle = 0
+    last_sample_monotonic = None
     try:
         while True:
             settings = get_control()
@@ -231,6 +256,11 @@ def main() -> None:
                 delayed_cycle = settings["delay_every"] > 0 and cycle % settings["delay_every"] == 0
                 duplicate_cycle = settings["duplicate_every"] > 0 and cycle % settings["duplicate_every"] == 0
                 invalid_cycle = settings["invalid_every"] > 0 and cycle % settings["invalid_every"] == 0
+                sample_monotonic = time.monotonic()
+                elapsed_seconds = INTERVAL if last_sample_monotonic is None else max(
+                    0.0, sample_monotonic - last_sample_monotonic
+                )
+                last_sample_monotonic = sample_monotonic
                 measured_at = datetime.now(timezone.utc)
                 if delayed_cycle:
                     measured_at -= timedelta(seconds=settings["delay_seconds"])
@@ -243,6 +273,9 @@ def main() -> None:
                     settings["battery_capacity_kwh"],
                     settings["battery_charge_efficiency"],
                     settings["battery_discharge_efficiency"],
+                    settings["battery_min_soc_percent"],
+                    settings["battery_max_soc_percent"],
+                    elapsed_seconds,
                 )
                 for metric, value in readings.items():
                     topic, unit = TOPICS[metric]
@@ -267,6 +300,8 @@ def main() -> None:
                     f"Producción {readings['production']} kW · consumo {readings['consumption']} kW · batería {readings['battery']} %",
                     flush=True,
                 )
+            else:
+                last_sample_monotonic = None
             time.sleep(INTERVAL)
     except KeyboardInterrupt:
         pass

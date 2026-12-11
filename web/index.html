@@ -56,6 +56,7 @@
     .battery-alert:empty { display: none; }
     .battery-alert.warning { background: #fcf0e5; color: #a45e29; }
     .battery-alert.critical { background: #fae9e7; color: #a23c33; }
+    .battery-alert.full { background: #e8f3ea; color: #337247; }
     .diagnostics-card { margin-bottom: 18px; padding: 18px 20px 20px; }
     .diagnostics-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 14px; }
     .diagnostics-title { margin: 0; font-size: 13px; letter-spacing: -.15px; }
@@ -94,16 +95,20 @@
     .energy-coverage { display: block; margin-top: 5px; color: #929a92; font-size: 10px; }
     .daily-energy { margin-bottom: 18px; padding: 18px 20px; border: 1px solid var(--line); border-radius: 17px; background: var(--paper); box-shadow: 0 4px 18px #24372b05; }
     .daily-table-wrap { overflow-x: auto; }
+    .daily-table-wrap:focus-visible { outline: 2px solid #477c58; outline-offset: 3px; border-radius: 8px; }
     .daily-heading-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
     .daily-heading-tools select { border: 1px solid var(--line); border-radius: 9px; background: white; padding: 8px 10px; color: #355a40; font: inherit; font-size: 10px; font-weight: 650; }
     .daily-table { width: 100%; border-collapse: collapse; font-size: 11px; }
     .daily-table th, .daily-table td { padding: 10px 12px; border-bottom: 1px solid #edf0eb; text-align: right; white-space: nowrap; }
     .daily-table th { color: #778178; font-weight: 600; }
     .daily-table th:first-child, .daily-table td:first-child { text-align: left; }
+    .daily-table th:first-child, .daily-table td:first-child { position: sticky; left: 0; z-index: 1; background: var(--paper); box-shadow: 1px 0 #edf0eb; }
+    .daily-table thead th:first-child { z-index: 3; }
     .daily-table td:first-child { color: #4c5c50; font-weight: 620; }
     .daily-table td:last-child { color: #7d877f; font-size: 10px; }
     .daily-table tbody tr:last-child td { border-bottom: 0; }
     .daily-table tfoot td { border-top: 2px solid #dfe7dd; border-bottom: 0; background: #f7faf6; color: #355a40; font-weight: 700; }
+    .daily-table tfoot td:first-child { z-index: 2; background: #f7faf6; }
     .daily-table tfoot td:last-child { color: #607466; font-weight: 600; }
     .chart-card { padding: 21px 22px 13px; }
     .chart-head { display: flex; justify-content: space-between; align-items: start; gap: 16px; }
@@ -116,6 +121,7 @@
     .export-button { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 9px; background: white; padding: 8px 10px; color: #355a40; font-size: 10px; font-weight: 650; text-decoration: none; white-space: nowrap; }
     button.export-button { font-family: inherit; cursor: pointer; }
     .export-button:hover { border-color: #b7c8b7; background: #f7faf6; }
+    .export-button:disabled { opacity: .5; cursor: not-allowed; }
     .chart-wrap { position: relative; height: 285px; margin-top: 13px; }
     .chart-wrap canvas:focus-visible { outline: 2px solid #477c58; outline-offset: 3px; border-radius: 4px; }
     .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
@@ -235,11 +241,11 @@
 
     <section id="daily-energy-section" class="daily-energy" aria-label="Desglose diario de energía">
       <div class="energy-heading"><h2 id="daily-energy-title" class="energy-title">Energía por día · últimos 7 días</h2><div class="daily-heading-tools"><span id="daily-energy-note" class="energy-note">Calculando cobertura diaria…</span><label class="sr-only" for="daily-energy-days">Periodo del desglose diario</label><select id="daily-energy-days"><option value="7">7 días</option><option value="14">14 días</option><option value="30">30 días</option></select><a id="daily-energy-csv" class="export-button" href="/api/energy/daily.csv?days=7" download>↓ CSV</a></div></div>
-      <div class="daily-table-wrap">
+      <div class="daily-table-wrap" role="region" aria-label="Desglose diario de energía, desplazable horizontalmente" tabindex="0">
         <table class="daily-table">
-          <caption class="sr-only">Producción, consumo, balance neto, importación y excedente estimados con su cobertura por día y para el periodo.</caption>
-          <thead><tr><th scope="col">Día</th><th scope="col">Producción</th><th scope="col">Consumo</th><th scope="col">Balance</th><th scope="col">Importación</th><th scope="col">Excedente</th><th scope="col">Coste neto</th><th scope="col">Cobertura</th></tr></thead>
-          <tbody id="daily-energy-rows"><tr><td colspan="8">Cargando histórico diario…</td></tr></tbody>
+          <caption class="sr-only">Producción, consumo, balance neto, importación, excedente, coste de compra, crédito por exportación y coste neto estimados con su cobertura por día y para el periodo.</caption>
+          <thead><tr><th scope="col">Día</th><th scope="col">Producción</th><th scope="col">Consumo</th><th scope="col">Balance</th><th scope="col">Importación</th><th scope="col">Excedente</th><th scope="col">Coste importación</th><th scope="col">Crédito excedente</th><th scope="col">Coste neto</th><th scope="col">Cobertura</th></tr></thead>
+          <tbody id="daily-energy-rows"><tr><td colspan="10">Cargando histórico diario…</td></tr></tbody>
           <tfoot id="daily-energy-totals"></tfoot>
         </table>
       </div>
@@ -265,6 +271,8 @@
         <label class="sim-control-field">Capacidad de batería (kWh)<input id="sim-battery-capacity" type="number" min="0.1" max="1000" step="0.1" value="15"></label>
         <label class="sim-control-field">Eficiencia de carga (0,1–1)<input id="sim-battery-charge-efficiency" type="number" min="0.1" max="1" step="0.01" value="0.95"></label>
         <label class="sim-control-field">Eficiencia de descarga (0,1–1)<input id="sim-battery-discharge-efficiency" type="number" min="0.1" max="1" step="0.01" value="0.95"></label>
+        <label class="sim-control-field">Reserva mínima de batería (%)<input id="sim-battery-min-soc" type="number" min="0" max="99" step="1" value="8"></label>
+        <label class="sim-control-field">Carga máxima de batería (%)<input id="sim-battery-max-soc" type="number" min="1" max="100" step="1" value="95"></label>
         <label class="sim-control-field">Duplicar cada N ciclos (0 desactiva)<input id="sim-duplicate-every" type="number" min="0" max="10000" step="1" value="0"></label>
         <label class="sim-control-field">Marcar retraso cada N ciclos (0 desactiva)<input id="sim-delay-every" type="number" min="0" max="10000" step="1" value="0"></label>
         <label class="sim-control-field">Antigüedad de esa marca (segundos)<input id="sim-delay-seconds" type="number" min="0" max="300" step="1" value="8"></label>
@@ -284,6 +292,7 @@
           <button id="copy-view-link" class="export-button" type="button">Copiar vista</button>
           <a id="export-csv" class="export-button" href="/api/export.csv?metric=production&amp;hours=24" download>CSV periodo</a>
           <a id="export-all-csv" class="export-button" href="/api/export.csv?metric=production&amp;all=1" aria-label="Descargar todo el histórico de esta magnitud en CSV" title="Todo el histórico de la magnitud seleccionada" download>Todo CSV</a>
+          <button id="export-chart-png" class="export-button" type="button" aria-label="Descargar el gráfico actual como PNG" disabled>PNG gráfico</button>
           <div class="segmented" aria-label="Magnitud del gráfico">
             <button type="button" data-metric="balance">Balance</button>
             <button type="button" class="active" data-metric="production">Producción</button>
@@ -341,6 +350,8 @@
     let selectedMetric = initialSelection.metric;
     let selectedHours = initialSelection.hours;
     let selectedDailyDays = initialSelection.days;
+    let batteryLimits = { min: 8, max: 95 };
+    let hasKnownReadings = false;
     let latestReadings = [];
     let chartPoints = [];
     let keyboardPointIndex = 0;
@@ -381,6 +392,11 @@
       const response = await fetch('/api/status', { cache: 'no-store' });
       if (!response.ok) throw new Error('No se pudo leer el estado');
       const status = await response.json();
+      hasKnownReadings = Object.values(status.sources).some((source) => source.value != null);
+      batteryLimits = {
+        min: Number(status.battery_min_soc_percent),
+        max: Number(status.battery_max_soc_percent),
+      };
       updateDiagnostics(status.ingestion);
       const brokerDot = document.getElementById('broker-dot');
       brokerDot.className = `dot ${status.mqtt_connected ? 'online' : 'offline'}`;
@@ -392,6 +408,7 @@
           if (metric === 'battery') {
             const percentage = Number(source.value);
             const capacity = Number(status.battery_capacity_kwh);
+            const maximumCharge = Number(status.battery_max_soc_percent);
             const storedKwh = percentage * capacity / 100;
             const batteryFill = document.getElementById('battery-fill');
             const batteryAlert = document.getElementById('battery-alert');
@@ -400,7 +417,15 @@
             batteryFill.classList.toggle('critical', percentage < 10);
             batteryAlert.classList.toggle('warning', percentage < 20 && percentage >= 10);
             batteryAlert.classList.toggle('critical', percentage < 10);
-            batteryAlert.textContent = percentage < 10 ? 'Carga crítica' : percentage < 20 ? 'Carga baja' : '';
+            const atMaximumCharge = percentage >= maximumCharge - 0.05;
+            batteryAlert.classList.toggle('full', atMaximumCharge && percentage >= 20);
+            batteryAlert.textContent = percentage < 10
+              ? 'Carga crítica'
+              : percentage < 20
+                ? 'Carga baja'
+                : atMaximumCharge
+                  ? 'Límite máximo'
+                  : '';
             document.getElementById('battery-energy').textContent = `Energía almacenada · ${storedKwh.toLocaleString('es-ES', { maximumFractionDigits: 2 })} / ${capacity.toLocaleString('es-ES', { maximumFractionDigits: 1 })} kWh estimados`;
           }
         }
@@ -464,6 +489,8 @@
       document.getElementById('sim-battery-capacity').value = config.battery_capacity_kwh;
       document.getElementById('sim-battery-charge-efficiency').value = config.battery_charge_efficiency;
       document.getElementById('sim-battery-discharge-efficiency').value = config.battery_discharge_efficiency;
+      document.getElementById('sim-battery-min-soc').value = config.battery_min_soc_percent;
+      document.getElementById('sim-battery-max-soc').value = config.battery_max_soc_percent;
       document.getElementById('sim-duplicate-every').value = config.duplicate_every;
       document.getElementById('sim-delay-every').value = config.delay_every;
       document.getElementById('sim-delay-seconds').value = config.delay_seconds;
@@ -501,6 +528,8 @@
         battery_capacity_kwh: Number(document.getElementById('sim-battery-capacity').value),
         battery_charge_efficiency: Number(document.getElementById('sim-battery-charge-efficiency').value),
         battery_discharge_efficiency: Number(document.getElementById('sim-battery-discharge-efficiency').value),
+        battery_min_soc_percent: Number(document.getElementById('sim-battery-min-soc').value),
+        battery_max_soc_percent: Number(document.getElementById('sim-battery-max-soc').value),
         duplicate_every: Number(document.getElementById('sim-duplicate-every').value),
         delay_every: Number(document.getElementById('sim-delay-every').value),
         delay_seconds: Number(document.getElementById('sim-delay-seconds').value),
@@ -618,8 +647,12 @@
     }
 
     let energyRefreshInProgress = false;
+    let energyRefreshRequested = false;
     async function updateEnergy() {
-      if (energyRefreshInProgress) return;
+      if (energyRefreshInProgress) {
+        energyRefreshRequested = true;
+        return;
+      }
       energyRefreshInProgress = true;
       try {
         const response = await fetch('/api/energy', { cache: 'no-store' });
@@ -666,6 +699,10 @@
         document.getElementById('energy-note').textContent = 'No se pudo calcular la energía; reintentando…';
       } finally {
         energyRefreshInProgress = false;
+        if (energyRefreshRequested) {
+          energyRefreshRequested = false;
+          updateEnergy();
+        }
       }
     }
 
@@ -681,6 +718,7 @@
         rows.replaceChildren();
         const metrics = ['production', 'consumption', 'balance', 'grid_import', 'grid_export'];
         const totals = Object.fromEntries(metrics.map((metric) => [metric, { kwh: 0, hasData: false, coveredHours: 0 }]));
+        const costTotals = Object.fromEntries(['import', 'export', 'net'].map((type) => [type, { eur: 0, hasData: false }]));
         let periodHours = 0;
         const currentDate = data.days[data.days.length - 1]?.date;
         for (const day of [...data.days].reverse()) {
@@ -704,11 +742,22 @@
               : `${metric === 'balance' && value > 0 ? '+' : ''}${Number(value).toLocaleString('es-ES', { maximumFractionDigits: 2 })} kWh`;
             row.append(cell);
           }
-          const cost = document.createElement('td');
-          cost.textContent = day.estimated_net_cost_eur == null
-            ? '—'
-            : Number(day.estimated_net_cost_eur).toLocaleString('es-ES', { style: 'currency', currency: 'EUR' });
-          row.append(cost);
+          for (const [type, field] of [
+            ['import', 'estimated_import_cost_eur'],
+            ['export', 'estimated_export_credit_eur'],
+            ['net', 'estimated_net_cost_eur'],
+          ]) {
+            const cell = document.createElement('td');
+            const value = day[field];
+            if (value != null) {
+              costTotals[type].eur += Number(value);
+              costTotals[type].hasData = true;
+            }
+            cell.textContent = value == null
+              ? '—'
+              : Number(value).toLocaleString('es-ES', { style: 'currency', currency: 'EUR' });
+            row.append(cell);
+          }
           const coverage = document.createElement('td');
           coverage.textContent = `Prod. ${day.series.production.coverage_percent} % · Cons. ${day.series.consumption.coverage_percent} % · Bal. ${day.series.balance.coverage_percent} %`;
           row.append(coverage);
@@ -726,14 +775,14 @@
             : '—';
           totalRow.append(cell);
         }
-        const totalCost = totals.grid_import.hasData && totals.grid_export.hasData
-          ? totals.grid_import.kwh * data.tariff.import_eur_kwh - totals.grid_export.kwh * data.tariff.export_eur_kwh
-          : null;
-        const totalCostCell = document.createElement('td');
-        totalCostCell.textContent = totalCost == null
-          ? '—'
-          : Number(totalCost).toLocaleString('es-ES', { style: 'currency', currency: 'EUR' });
-        totalRow.append(totalCostCell);
+        for (const type of ['import', 'export', 'net']) {
+          const cell = document.createElement('td');
+          const total = costTotals[type];
+          cell.textContent = total.hasData
+            ? total.eur.toLocaleString('es-ES', { style: 'currency', currency: 'EUR' })
+            : '—';
+          totalRow.append(cell);
+        }
         const totalCoverage = document.createElement('td');
         const coveragePercent = (metric) => periodHours ? (totals[metric].coveredHours * 100 / periodHours).toLocaleString('es-ES', { maximumFractionDigits: 1 }) : '0';
         totalCoverage.textContent = `Prod. ${coveragePercent('production')} % · Cons. ${coveragePercent('consumption')} % · Bal. ${coveragePercent('balance')} %`;
@@ -747,10 +796,12 @@
     }
 
     async function updateChart() {
+      document.getElementById('export-chart-png').disabled = true;
       const response = await fetch(`/api/readings?metric=${selectedMetric}&hours=${selectedHours}`, { cache: 'no-store' });
       if (!response.ok) throw new Error('No se pudo leer el histórico');
       latestReadings = (await response.json()).readings;
       drawChart(latestReadings);
+      document.getElementById('export-chart-png').disabled = latestReadings.length === 0;
       const info = metrics[selectedMetric];
       const periodLabel = selectedHours === 720
         ? 'últimos 30 días'
@@ -762,8 +813,13 @@
         : ['grid_import', 'grid_export'].includes(selectedMetric)
           ? `${info.label} · estimación sin batería`
           : info.label;
-      document.getElementById('chart-subtitle').textContent = `${metricLabel} · ${periodLabel}`;
-      document.getElementById('legend-label').textContent = `${info.label} (${info.unit})`;
+      const batteryLimitsLabel = selectedMetric === 'battery'
+        ? ` · reserva ${batteryLimits.min} % / máximo ${batteryLimits.max} %`
+        : '';
+      document.getElementById('chart-subtitle').textContent = `${metricLabel} · ${periodLabel}${batteryLimitsLabel}`;
+      document.getElementById('legend-label').textContent = selectedMetric === 'battery'
+        ? `${info.label} (%) · naranja: reserva / verde: máximo`
+        : `${info.label} (${info.unit})`;
       document.getElementById('legend-line').style.background = info.color;
       document.getElementById('export-csv').href = `/api/export.csv?metric=${selectedMetric}&hours=${selectedHours}`;
       document.getElementById('export-all-csv').href = `/api/export.csv?metric=${selectedMetric}&all=1`;
@@ -772,6 +828,7 @@
     function drawChart(readings) {
       const canvas = document.getElementById('history-chart');
       const empty = document.getElementById('chart-empty');
+      const selectedTimestamp = chartPoints[keyboardPointIndex]?.reading.timestamp;
       const bounds = canvas.getBoundingClientRect();
       const ratio = window.devicePixelRatio || 1;
       canvas.width = Math.max(1, Math.floor(bounds.width * ratio));
@@ -784,7 +841,12 @@
       context.clearRect(0, 0, width, height);
       if (!readings.length) {
         chartPoints = [];
+        keyboardPointIndex = 0;
         canvas.setAttribute('aria-label', `${metrics[selectedMetric].label}, sin lecturas para el periodo seleccionado.`);
+        empty.querySelector('strong').textContent = hasKnownReadings ? 'Sin lecturas en este periodo' : 'Esperando mediciones';
+        empty.querySelector('span').textContent = hasKnownReadings
+          ? 'Elige otro periodo o espera una lectura de esta magnitud.'
+          : 'El gráfico aparecerá al recibir los primeros datos.';
         empty.hidden = false;
         document.getElementById('chart-tooltip').hidden = true;
         return;
@@ -814,13 +876,25 @@
         context.strokeStyle = '#edf0eb'; context.lineWidth = 1; context.stroke();
         context.fillStyle = '#98a198'; context.fillText(`${value.toFixed(selectedMetric === 'battery' ? 0 : 1)} ${info.unit}`, pad.left - 7, y);
       }
+      if (selectedMetric === 'battery') {
+        context.setLineDash([5, 4]);
+        for (const limit of [
+          { value: batteryLimits.min, color: '#d18b52' },
+          { value: batteryLimits.max, color: '#41805a' },
+        ]) {
+          const y = pad.top + (1 - (limit.value - min) / (max - min)) * plotHeight;
+          context.beginPath(); context.moveTo(pad.left, y); context.lineTo(width - pad.right, y);
+          context.strokeStyle = limit.color; context.lineWidth = 1.4; context.stroke();
+        }
+        context.setLineDash([]);
+      }
       const start = Date.now() - selectedHours * 3600000;
       const end = Date.now();
       context.textAlign = 'center'; context.textBaseline = 'top'; context.fillStyle = '#98a198';
       for (let index = 0; index <= 4; index++) {
         const x = pad.left + (plotWidth * index) / 4;
         const date = new Date(start + ((end - start) * index) / 4);
-        const label = selectedHours <= 6
+        const label = selectedHours <= 24
           ? date.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })
           : date.toLocaleDateString('es-ES', { day: '2-digit', month: 'short' });
         context.fillText(label, x, height - pad.bottom + 11);
@@ -832,7 +906,8 @@
         return { x, y };
       });
       chartPoints = coords.map((point, index) => ({ ...point, reading: readings[index] }));
-      keyboardPointIndex = chartPoints.length - 1;
+      const selectedIndex = readings.findIndex((reading) => reading.timestamp === selectedTimestamp);
+      keyboardPointIndex = selectedIndex >= 0 ? selectedIndex : chartPoints.length - 1;
       canvas.setAttribute('aria-label', `${info.label}, ${chartPoints.length} lecturas. Usa las flechas izquierda y derecha para explorar el gráfico.`);
       context.beginPath();
       coords.forEach((point, index) => index ? context.lineTo(point.x, point.y) : context.moveTo(point.x, point.y));
@@ -904,9 +979,75 @@
     document.getElementById('sim-reset').addEventListener('click', resetSimulatorConfig);
     document.getElementById('tariff-save').addEventListener('click', saveTariffConfig);
     document.getElementById('tariff-reset').addEventListener('click', resetTariffConfig);
-    window.addEventListener('resize', () => drawChart(latestReadings));
+    document.getElementById('export-chart-png').addEventListener('click', () => {
+      if (!latestReadings.length) return;
+      const metric = selectedMetric;
+      const hours = selectedHours;
+      const sourceCanvas = document.getElementById('history-chart');
+      const ratio = window.devicePixelRatio || 1;
+      const sourceWidth = sourceCanvas.width / ratio;
+      const sourceHeight = sourceCanvas.height / ratio;
+      const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'zona local';
+      const subtitle = `${document.getElementById('chart-subtitle').textContent} · ${timeZone}`;
+      const exportedAt = new Date().toISOString().replace(/[:.]/g, '-');
+      const exportCanvas = document.createElement('canvas');
+      const context = exportCanvas.getContext('2d');
+      context.font = '11px system-ui, sans-serif';
+      const maxTextWidth = Math.max(100, sourceWidth - 32);
+      const subtitleLines = [];
+      let subtitleLine = '';
+      for (const word of subtitle.split(/\s+/)) {
+        const candidate = subtitleLine ? `${subtitleLine} ${word}` : word;
+        if (subtitleLine && context.measureText(candidate).width > maxTextWidth) {
+          subtitleLines.push(subtitleLine);
+          subtitleLine = word;
+        } else {
+          subtitleLine = candidate;
+        }
+      }
+      if (subtitleLine) subtitleLines.push(subtitleLine);
+      const headerHeight = 34 + subtitleLines.length * 15;
+      exportCanvas.width = sourceCanvas.width;
+      exportCanvas.height = sourceCanvas.height + Math.ceil(headerHeight * ratio);
+      context.scale(ratio, ratio);
+      context.fillStyle = '#ffffff';
+      context.fillRect(0, 0, sourceWidth, sourceHeight + headerHeight);
+      context.fillStyle = '#26352a';
+      context.font = '600 15px system-ui, sans-serif';
+      context.fillText('Histórico de mediciones', 16, 22);
+      context.fillStyle = '#78827b';
+      context.font = '11px system-ui, sans-serif';
+      subtitleLines.forEach((line, index) => context.fillText(line, 16, 43 + index * 15));
+      context.drawImage(sourceCanvas, 0, headerHeight, sourceWidth, sourceHeight);
+      exportCanvas.toBlob((blob) => {
+        if (!blob) return;
+        const downloadUrl = URL.createObjectURL(blob);
+        const download = document.createElement('a');
+        download.href = downloadUrl;
+        download.download = `historico-${metric}-${hours}h-${exportedAt}.png`;
+        document.body.append(download);
+        download.click();
+        download.remove();
+        window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
+      }, 'image/png');
+    });
     const historyCanvas = document.getElementById('history-chart');
     const chartTooltip = document.getElementById('chart-tooltip');
+    let chartRedrawScheduled = false;
+    function scheduleChartRedraw() {
+      if (chartRedrawScheduled) return;
+      chartRedrawScheduled = true;
+      window.requestAnimationFrame(() => {
+        chartRedrawScheduled = false;
+        drawChart(latestReadings);
+      });
+    }
+    window.addEventListener('resize', scheduleChartRedraw);
+    let chartResizeObserver = null;
+    if ('ResizeObserver' in window) {
+      chartResizeObserver = new ResizeObserver(scheduleChartRedraw);
+      chartResizeObserver.observe(historyCanvas.parentElement);
+    }
     function showChartTooltip(point) {
       const bounds = historyCanvas.getBoundingClientRect();
       const info = metrics[selectedMetric];
@@ -953,9 +1094,15 @@
     updateDailyEnergy();
     loadSimulatorConfig();
     loadTariffConfig();
-    window.setInterval(refresh, 3000);
-    window.setInterval(updateEnergy, 60000);
-    window.setInterval(updateDailyEnergy, 300000);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) return;
+      refresh();
+      updateEnergy();
+      updateDailyEnergy();
+    });
+    window.setInterval(() => { if (!document.hidden) refresh(); }, 3000);
+    window.setInterval(() => { if (!document.hidden) updateEnergy(); }, 60000);
+    window.setInterval(() => { if (!document.hidden) updateDailyEnergy(); }, 300000);
   </script>
 </body>
 </html>

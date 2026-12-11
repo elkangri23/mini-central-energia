@@ -23,19 +23,39 @@ BASE_DIR = Path(__file__).resolve().parent
 DATABASE_PATH = Path(os.getenv("DATABASE_PATH", str(BASE_DIR / "data" / "energy.db")))
 MQTT_HOST = os.getenv("MQTT_HOST", "localhost")
 MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
+if not 1 <= MQTT_PORT <= 65535:
+    raise ValueError("MQTT_PORT debe estar entre 1 y 65535")
+HTTP_PORT = int(os.getenv("HTTP_PORT", "8000"))
+if not 1 <= HTTP_PORT <= 65535:
+    raise ValueError("HTTP_PORT debe estar entre 1 y 65535")
+
+
+def nonnegative_env_seconds(name: str, default: str) -> float:
+    value = float(os.getenv(name, default))
+    if not math.isfinite(value) or value < 0:
+        raise ValueError(f"{name} debe ser un número finito no negativo de segundos")
+    return value
+
+
 STALE_AFTER_SECONDS = int(os.getenv("STALE_AFTER_SECONDS", "20"))
-DELAYED_AFTER_SECONDS = float(os.getenv("DELAYED_AFTER_SECONDS", "5"))
-FUTURE_TOLERANCE_SECONDS = float(os.getenv("FUTURE_TOLERANCE_SECONDS", "5"))
+if STALE_AFTER_SECONDS <= 0:
+    raise ValueError("STALE_AFTER_SECONDS debe ser un entero mayor que cero")
+DELAYED_AFTER_SECONDS = nonnegative_env_seconds("DELAYED_AFTER_SECONDS", "5")
+FUTURE_TOLERANCE_SECONDS = nonnegative_env_seconds("FUTURE_TOLERANCE_SECONDS", "5")
 BATTERY_CAPACITY_KWH = min(1000.0, max(0.1, float(os.getenv("BATTERY_CAPACITY_KWH", "15"))))
 BATTERY_CHARGE_EFFICIENCY = min(1.0, max(0.1, float(os.getenv("BATTERY_CHARGE_EFFICIENCY", "0.95"))))
 BATTERY_DISCHARGE_EFFICIENCY = min(1.0, max(0.1, float(os.getenv("BATTERY_DISCHARGE_EFFICIENCY", "0.95"))))
+BATTERY_MIN_SOC_PERCENT = min(99.0, max(0.0, float(os.getenv("BATTERY_MIN_SOC_PERCENT", "8"))))
+BATTERY_MAX_SOC_PERCENT = min(100.0, max(1.0, float(os.getenv("BATTERY_MAX_SOC_PERCENT", "95"))))
+if BATTERY_MIN_SOC_PERCENT >= BATTERY_MAX_SOC_PERCENT:
+    raise ValueError("BATTERY_MIN_SOC_PERCENT debe ser menor que BATTERY_MAX_SOC_PERCENT")
 
 
 def nonnegative_env_rate(name: str, default: str) -> float:
     rate = float(os.getenv(name, default))
-    if not math.isfinite(rate):
-        raise ValueError(f"{name} debe ser un valor finito")
-    return max(0.0, rate)
+    if not math.isfinite(rate) or not 0 <= rate <= 10:
+        raise ValueError(f"{name} debe estar entre 0 y 10 €/kWh")
+    return rate
 
 
 GRID_IMPORT_PRICE_EUR_KWH = nonnegative_env_rate("GRID_IMPORT_PRICE_EUR_KWH", "0.25")
@@ -68,6 +88,8 @@ SIMULATOR_CONTROL = {
     "battery_capacity_kwh": BATTERY_CAPACITY_KWH,
     "battery_charge_efficiency": BATTERY_CHARGE_EFFICIENCY,
     "battery_discharge_efficiency": BATTERY_DISCHARGE_EFFICIENCY,
+    "battery_min_soc_percent": BATTERY_MIN_SOC_PERCENT,
+    "battery_max_soc_percent": BATTERY_MAX_SOC_PERCENT,
     "duplicate_every": max(0, int(os.getenv("SIMULATOR_DUPLICATE_EVERY", "0"))),
     "delay_every": max(0, int(os.getenv("SIMULATOR_DELAY_EVERY", "0"))),
     "delay_seconds": max(0.0, float(os.getenv("SIMULATOR_DELAY_SECONDS", "8"))),
@@ -79,6 +101,7 @@ SIMULATOR_CONTROL = {
 }
 SIMULATOR_DEFAULT_CONTROL = dict(SIMULATOR_CONTROL)
 _simulator_control_lock = threading.Lock()
+_simulator_config_update_lock = threading.Lock()
 _mqtt_client = None
 _mqtt_connected = False
 _mqtt_lock = threading.Lock()
@@ -819,17 +842,18 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     return
                 self.send_json({"ok": True, **get_tariff_config()}, 202 if changed else 200)
                 return
-            config = self.apply_simulator_config(payload)
+            with _simulator_config_update_lock:
+                config = self.apply_simulator_config(payload)
+                try:
+                    persist_simulator_config(config)
+                except (sqlite3.Error, OSError) as error:
+                    self.send_json({"error": f"No se pudo guardar la configuración ({error})"}, 503)
+                    return
+                with _simulator_control_lock:
+                    SIMULATOR_CONTROL.update(config)
         except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError) as error:
             self.send_json({"error": str(error)}, 400)
             return
-        try:
-            persist_simulator_config(config)
-        except (sqlite3.Error, OSError) as error:
-            self.send_json({"error": f"No se pudo guardar la configuración ({error})"}, 503)
-            return
-        with _simulator_control_lock:
-            SIMULATOR_CONTROL.update(config)
         with _mqtt_lock:
             connected = _mqtt_connected
         applied = False
@@ -857,6 +881,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             raise ValueError("El cuerpo debe ser un objeto JSON")
         allowed = {
             "paused", "battery_capacity_kwh", "battery_charge_efficiency", "battery_discharge_efficiency",
+            "battery_min_soc_percent", "battery_max_soc_percent",
             "duplicate_every", "delay_every", "delay_seconds", "invalid_every", "invalid_kind",
             "solar_peak_kw", "consumption_scale", "latitude",
         }
@@ -886,6 +911,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             ("battery_capacity_kwh", 0.1, 1000),
             ("battery_charge_efficiency", 0.1, 1),
             ("battery_discharge_efficiency", 0.1, 1),
+            ("battery_min_soc_percent", 0, 99),
+            ("battery_max_soc_percent", 1, 100),
             ("solar_peak_kw", 0, 30),
             ("consumption_scale", 0.1, 10),
             ("latitude", -90, 90),
@@ -902,6 +929,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         with _simulator_control_lock:
             config = dict(SIMULATOR_CONTROL)
         config.update(validated)
+        if config["battery_min_soc_percent"] >= config["battery_max_soc_percent"]:
+            raise ValueError("battery_min_soc_percent debe ser menor que battery_max_soc_percent")
         return config
 
     def health_payload(self) -> None:
@@ -951,10 +980,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
             connected = _mqtt_connected
         with _simulator_control_lock:
             simulator_paused = SIMULATOR_CONTROL["paused"]
+            battery_min_soc_percent = SIMULATOR_CONTROL["battery_min_soc_percent"]
+            battery_max_soc_percent = SIMULATOR_CONTROL["battery_max_soc_percent"]
         return {
             "mqtt_connected": connected,
             "simulator_paused": simulator_paused,
             "battery_capacity_kwh": current_battery_capacity_kwh(),
+            "battery_min_soc_percent": battery_min_soc_percent,
+            "battery_max_soc_percent": battery_max_soc_percent,
             "sources": sources,
             "ingestion": INGESTION_STATS.snapshot(),
             "stale_after_seconds": STALE_AFTER_SECONDS,
@@ -1020,7 +1053,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             metric: {"kwh": 0.0, "has_data": False, "covered_hours": 0.0}
             for metric in ("production", "consumption", "balance", "grid_import", "grid_export")
         }
-        tariff_cost_totals = {"import": 0.0, "export": 0.0}
+        tariff_cost_totals = {"import": 0.0, "export": 0.0, "net": 0.0}
         total_hours = 0.0
         for day in data["days"]:
             production = day["series"]["production"]
@@ -1040,6 +1073,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 tariff_cost_totals["import"] += float(day["estimated_import_cost_eur"])
             if day["estimated_export_credit_eur"] is not None:
                 tariff_cost_totals["export"] += float(day["estimated_export_credit_eur"])
+            if day["estimated_net_cost_eur"] is not None:
+                tariff_cost_totals["net"] += float(day["estimated_net_cost_eur"])
             writer.writerow([
                 day["date"],
                 csv_number(day["duration_hours"]),
@@ -1075,7 +1110,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             data["timezone"],
             csv_number(round(tariff_cost_totals["import"], 2)) if totals["grid_import"]["has_data"] else "",
             csv_number(round(tariff_cost_totals["export"], 2)) if totals["grid_export"]["has_data"] else "",
-            csv_number(round(tariff_cost_totals["import"] - tariff_cost_totals["export"], 2)) if totals["grid_import"]["has_data"] and totals["grid_export"]["has_data"] else "",
+            csv_number(round(tariff_cost_totals["net"], 2)) if totals["grid_import"]["has_data"] and totals["grid_export"]["has_data"] else "",
             csv_number(tariff_cost_totals["import"] / totals["grid_import"]["kwh"]) if totals["grid_import"]["kwh"] > 0 else "",
             csv_number(tariff_cost_totals["export"] / totals["grid_export"]["kwh"]) if totals["grid_export"]["kwh"] > 0 else "",
         ])
@@ -1236,7 +1271,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     @staticmethod
     def csv_safe_text(value: str) -> str:
-        if value.startswith(("=", "+", "-", "@", "\t", "\r")):
+        if value.startswith(("\t", "\r", "\n")) or value.lstrip().startswith(("=", "+", "-", "@")):
             return "'" + value
         return value
 
@@ -1245,6 +1280,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body)
 
@@ -1267,8 +1303,8 @@ def main() -> None:
     client.on_message = mqtt_on_message
     client.connect_async(MQTT_HOST, MQTT_PORT, keepalive=60)
     client.loop_start()
-    server = ThreadingHTTPServer(("0.0.0.0", 8000), DashboardHandler)
-    print("Panel disponible en http://localhost:8000", flush=True)
+    server = ThreadingHTTPServer(("0.0.0.0", HTTP_PORT), DashboardHandler)
+    print(f"Panel disponible en http://localhost:{HTTP_PORT}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
