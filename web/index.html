@@ -106,6 +106,9 @@
     .daily-table thead th:first-child { z-index: 3; }
     .daily-table td:first-child { color: #4c5c50; font-weight: 620; }
     .daily-table td:last-child { color: #7d877f; font-size: 10px; }
+    .daily-table .cost-import, .daily-table .cost-net-positive { color: #a45e29; }
+    .daily-table .cost-credit, .daily-table .cost-net-negative { color: #337247; }
+    .daily-table .cost-net-zero { color: #7d877f; }
     .daily-table tbody tr:last-child td { border-bottom: 0; }
     .daily-table tfoot td { border-top: 2px solid #dfe7dd; border-bottom: 0; background: #f7faf6; color: #355a40; font-weight: 700; }
     .daily-table tfoot td:first-child { z-index: 2; background: #f7faf6; }
@@ -188,7 +191,7 @@
       <div class="demo-badge">Datos simulados · sin conexión a una instalación real</div>
     </section>
 
-    <div id="error-banner" class="error-banner" role="status">No se puede conectar con el servicio local. Reintentando…</div>
+    <div id="error-banner" class="error-banner" role="status">No se pudieron actualizar los datos. Reintentando…</div>
 
     <section class="cards" aria-label="Últimas mediciones">
       <article class="card">
@@ -204,7 +207,7 @@
       <article class="card">
         <div class="card-top"><div class="card-label">Nivel de batería</div><div class="card-icon" aria-hidden="true">▰</div></div>
         <div class="card-value"><span id="battery-value">—</span><span>%</span></div>
-        <div class="battery-track" aria-label="Carga de la batería"><div id="battery-fill" class="battery-fill"></div></div>
+        <div id="battery-track" class="battery-track" role="progressbar" aria-label="Carga de la batería" aria-valuemin="0" aria-valuemax="100"><div id="battery-fill" class="battery-fill"></div></div>
         <div id="battery-energy" class="card-foot">Energía almacenada · esperando lectura</div>
         <div class="card-foot"><span id="battery-dot" class="dot"></span><span id="battery-age">Esperando primera lectura</span><span id="battery-alert" class="battery-alert" role="status" aria-live="polite"></span></div>
       </article>
@@ -232,8 +235,8 @@
     <section class="simulator-controls" aria-label="Configuración de tarifas energéticas">
       <div class="diagnostics-heading"><h2 class="diagnostics-title">Tarifas energéticas</h2><span class="diagnostics-note">Cada cambio se fecha para que el histórico use la tarifa vigente en cada momento.</span></div>
       <div class="sim-control-grid">
-        <label class="sim-control-field">Precio de importación (€/kWh)<input id="tariff-import-price" type="number" min="0" max="10" step="0.001" value="0.25"></label>
-        <label class="sim-control-field">Compensación de excedentes (€/kWh)<input id="tariff-export-price" type="number" min="0" max="10" step="0.001" value="0.07"></label>
+        <label class="sim-control-field">Precio de importación (€/kWh)<input id="tariff-import-price" type="number" min="0" max="10" step="any" value="0.25"></label>
+        <label class="sim-control-field">Compensación de excedentes (€/kWh)<input id="tariff-export-price" type="number" min="0" max="10" step="any" value="0.07"></label>
       </div>
       <div class="sim-control-actions"><button id="tariff-save" type="button">Guardar tarifas</button><button id="tariff-reset" class="secondary" type="button" disabled>Restablecer valores iniciales</button><a class="export-button" href="/api/tariff.csv" download>Descargar historial CSV</a><span id="tariff-status" class="sim-control-status" role="status">Cargando tarifas…</span></div>
       <div class="tariff-history" aria-label="Historial de tarifas"><strong>Cambios recientes</strong><ol id="tariff-history-list"><li>Cargando historial…</li></ol></div>
@@ -268,19 +271,19 @@
       <div class="diagnostics-heading"><h2 class="diagnostics-title">Experimentos del simulador</h2><span class="diagnostics-note">Los cambios se envían por MQTT sin reiniciar; la capacidad recalcula los kWh manteniendo el porcentaje actual.</span></div>
       <div class="sim-control-grid">
         <label class="sim-pause-field"><input id="sim-paused" type="checkbox"> Pausar publicaciones</label>
-        <label class="sim-control-field">Capacidad de batería (kWh)<input id="sim-battery-capacity" type="number" min="0.1" max="1000" step="0.1" value="15"></label>
-        <label class="sim-control-field">Eficiencia de carga (0,1–1)<input id="sim-battery-charge-efficiency" type="number" min="0.1" max="1" step="0.01" value="0.95"></label>
-        <label class="sim-control-field">Eficiencia de descarga (0,1–1)<input id="sim-battery-discharge-efficiency" type="number" min="0.1" max="1" step="0.01" value="0.95"></label>
-        <label class="sim-control-field">Reserva mínima de batería (%)<input id="sim-battery-min-soc" type="number" min="0" max="99" step="1" value="8"></label>
-        <label class="sim-control-field">Carga máxima de batería (%)<input id="sim-battery-max-soc" type="number" min="1" max="100" step="1" value="95"></label>
+        <label class="sim-control-field">Capacidad de batería (kWh)<input id="sim-battery-capacity" type="number" min="0.1" max="1000" step="any" value="15"></label>
+        <label class="sim-control-field">Eficiencia de carga (0,1–1)<input id="sim-battery-charge-efficiency" type="number" min="0.1" max="1" step="any" value="0.95"></label>
+        <label class="sim-control-field">Eficiencia de descarga (0,1–1)<input id="sim-battery-discharge-efficiency" type="number" min="0.1" max="1" step="any" value="0.95"></label>
+        <label class="sim-control-field">Reserva mínima de batería (%)<input id="sim-battery-min-soc" type="number" min="0" max="99" step="any" value="8"></label>
+        <label class="sim-control-field">Carga máxima de batería (%)<input id="sim-battery-max-soc" type="number" min="1" max="100" step="any" value="95"></label>
         <label class="sim-control-field">Duplicar cada N ciclos (0 desactiva)<input id="sim-duplicate-every" type="number" min="0" max="10000" step="1" value="0"></label>
         <label class="sim-control-field">Marcar retraso cada N ciclos (0 desactiva)<input id="sim-delay-every" type="number" min="0" max="10000" step="1" value="0"></label>
-        <label class="sim-control-field">Antigüedad de esa marca (segundos)<input id="sim-delay-seconds" type="number" min="0" max="300" step="1" value="8"></label>
+        <label class="sim-control-field">Antigüedad de esa marca (segundos)<input id="sim-delay-seconds" type="number" min="0" max="300" step="any" value="8"></label>
         <label class="sim-control-field">Lectura inválida cada N ciclos (0 desactiva)<input id="sim-invalid-every" type="number" min="0" max="10000" step="1" value="0"></label>
         <label class="sim-control-field">Tipo de lectura inválida<select id="sim-invalid-kind"><option value="unit">Unidad incorrecta</option><option value="range">Valor fuera de rango</option></select></label>
-        <label class="sim-control-field">Potencia pico solar (kW)<input id="sim-solar-peak" type="number" min="0" max="30" step="0.1" value="5.2"></label>
-        <label class="sim-control-field">Escala del consumo (0,1–10)<input id="sim-consumption-scale" type="number" min="0.1" max="10" step="0.1" value="1"></label>
-        <label class="sim-control-field">Latitud (°)<input id="sim-latitude" type="number" min="-90" max="90" step="0.1" value="40.4168"></label>
+        <label class="sim-control-field">Potencia pico solar (kW)<input id="sim-solar-peak" type="number" min="0" max="30" step="any" value="5.2"></label>
+        <label class="sim-control-field">Escala del consumo (0,1–10)<input id="sim-consumption-scale" type="number" min="0.1" max="10" step="any" value="1"></label>
+        <label class="sim-control-field">Latitud (°)<input id="sim-latitude" type="number" min="-90" max="90" step="any" value="40.4168"></label>
       </div>
       <div class="sim-control-actions"><button id="sim-apply" type="button">Aplicar configuración</button><button id="sim-reset" class="secondary" type="button" disabled>Restablecer valores iniciales</button><span id="sim-control-status" class="sim-control-status" role="status">Cargando configuración…</span></div>
     </section>
@@ -293,7 +296,7 @@
           <a id="export-csv" class="export-button" href="/api/export.csv?metric=production&amp;hours=24" download>CSV periodo</a>
           <a id="export-all-csv" class="export-button" href="/api/export.csv?metric=production&amp;all=1" aria-label="Descargar todo el histórico de esta magnitud en CSV" title="Todo el histórico de la magnitud seleccionada" download>Todo CSV</a>
           <button id="export-chart-png" class="export-button" type="button" aria-label="Descargar el gráfico actual como PNG" disabled>PNG gráfico</button>
-          <div class="segmented" aria-label="Magnitud del gráfico">
+          <div class="segmented" role="group" aria-label="Magnitud del gráfico">
             <button type="button" data-metric="balance">Balance</button>
             <button type="button" class="active" data-metric="production">Producción</button>
             <button type="button" data-metric="consumption">Consumo</button>
@@ -302,7 +305,7 @@
             <button type="button" data-metric="grid_import">Importación</button>
             <button type="button" data-metric="grid_export">Excedente</button>
           </div>
-          <div class="segmented" aria-label="Periodo del gráfico">
+          <div class="segmented" role="group" aria-label="Periodo del gráfico">
             <button type="button" data-hours="1">1 h</button>
             <button type="button" data-hours="6">6 h</button>
             <button type="button" class="active" data-hours="24">24 h</button>
@@ -354,16 +357,67 @@
     let hasKnownReadings = false;
     let latestReadings = [];
     let chartPoints = [];
+    let activeTooltipTimestamp = null;
     let keyboardPointIndex = 0;
     let dailyEnergyRequestSequence = 0;
 
+    async function fetchWithTimeout(url, options = {}, timeoutMs = 10000) {
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        return await fetch(url, { ...options, signal: controller.signal });
+      } catch (error) {
+        if (controller.signal.aborted) throw new Error('El servicio tardó demasiado en responder.');
+        throw error;
+      } finally {
+        window.clearTimeout(timeoutId);
+      }
+    }
+
+    async function copyTextToClipboard(value) {
+      if (navigator.clipboard?.writeText) {
+        try {
+          await navigator.clipboard.writeText(value);
+          return;
+        } catch {
+          // Use the selection-based fallback when clipboard permissions are unavailable.
+        }
+      }
+      const previousFocus = document.activeElement;
+      const field = document.createElement('textarea');
+      field.value = value;
+      field.setAttribute('readonly', '');
+      field.style.position = 'fixed';
+      field.style.opacity = '0';
+      document.body.append(field);
+      field.select();
+      let copied = false;
+      try {
+        copied = document.execCommand('copy');
+      } finally {
+        field.remove();
+        previousFocus?.focus();
+      }
+      if (!copied) throw new Error('No se pudo copiar el enlace');
+    }
+
     function updateChartControls() {
       document.querySelectorAll('[data-metric]').forEach((button) => {
-        button.classList.toggle('active', button.dataset.metric === selectedMetric);
+        const active = button.dataset.metric === selectedMetric;
+        button.classList.toggle('active', active);
+        button.setAttribute('aria-pressed', String(active));
       });
       document.querySelectorAll('[data-hours]').forEach((button) => {
-        button.classList.toggle('active', Number(button.dataset.hours) === selectedHours);
+        const active = Number(button.dataset.hours) === selectedHours;
+        button.classList.toggle('active', active);
+        button.setAttribute('aria-pressed', String(active));
       });
+      updateChartExportLinks();
+    }
+
+    function updateChartExportLinks() {
+      document.getElementById('export-csv').href = `/api/export.csv?metric=${selectedMetric}&hours=${selectedHours}`;
+      document.getElementById('export-all-csv').href = `/api/export.csv?metric=${selectedMetric}&all=1`;
     }
 
     function syncDashboardUrl() {
@@ -389,7 +443,7 @@
     }
 
     async function updateStatus() {
-      const response = await fetch('/api/status', { cache: 'no-store' });
+      const response = await fetchWithTimeout('/api/status', { cache: 'no-store' });
       if (!response.ok) throw new Error('No se pudo leer el estado');
       const status = await response.json();
       hasKnownReadings = Object.values(status.sources).some((source) => source.value != null);
@@ -411,7 +465,10 @@
             const maximumCharge = Number(status.battery_max_soc_percent);
             const storedKwh = percentage * capacity / 100;
             const batteryFill = document.getElementById('battery-fill');
+            const batteryTrack = document.getElementById('battery-track');
             const batteryAlert = document.getElementById('battery-alert');
+            batteryTrack.setAttribute('aria-valuenow', String(percentage));
+            batteryTrack.setAttribute('aria-valuetext', `${percentage.toLocaleString('es-ES', { maximumFractionDigits: 1 })} % de carga`);
             batteryFill.style.width = `${Math.max(0, Math.min(100, percentage))}%`;
             batteryFill.classList.toggle('low', percentage < 20 && percentage >= 10);
             batteryFill.classList.toggle('critical', percentage < 10);
@@ -452,11 +509,15 @@
               : 'Producción y consumo equilibrados';
       }
       const anySourceOnline = Object.values(status.sources).some((source) => source.online);
-      document.getElementById('flow-copy').textContent = status.simulator_paused
-        ? 'Simulador pausado desde el panel. Reanuda las publicaciones en Experimentos del simulador.'
-        : anySourceOnline
-          ? `El simulador envía mediciones por MQTT. Se marcan como atrasadas tras ${status.stale_after_seconds} segundos sin datos.`
-          : 'No llegan mediciones recientes. Comprueba el simulador y el broker MQTT.';
+      document.getElementById('flow-copy').textContent = !status.mqtt_connected
+        ? status.simulator_paused
+          ? 'Broker MQTT desconectado y simulador pausado. El ingestor intentará reconectar al broker.'
+          : 'Broker MQTT desconectado. El ingestor y el simulador intentarán reconectar; las lecturas previas se conservan.'
+        : status.simulator_paused
+          ? 'Simulador pausado desde el panel. Reanuda las publicaciones en Experimentos del simulador.'
+          : anySourceOnline
+            ? `El simulador envía mediciones por MQTT. Se marcan como atrasadas tras ${status.stale_after_seconds} segundos sin datos.`
+            : 'No llegan mediciones recientes. Comprueba el simulador y el broker MQTT.';
       document.getElementById('last-updated').textContent = `Última consulta · ${new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`;
     }
 
@@ -482,9 +543,15 @@
     }
 
     let simulatorDefaultConfig = null;
+    let simulatorDisplayedConfig = null;
     let tariffDefaultConfig = null;
+    let tariffDisplayedConfig = null;
+    let simulatorConfigLoading = false;
+    let simulatorConfigRetryTimer = null;
+    let tariffConfigLoading = false;
+    let tariffConfigRetryTimer = null;
 
-    function showSimulatorConfig(config) {
+    function showSimulatorConfig(config, updateBaseline = true) {
       document.getElementById('sim-paused').checked = config.paused;
       document.getElementById('sim-battery-capacity').value = config.battery_capacity_kwh;
       document.getElementById('sim-battery-charge-efficiency').value = config.battery_charge_efficiency;
@@ -499,31 +566,11 @@
       document.getElementById('sim-solar-peak').value = config.solar_peak_kw;
       document.getElementById('sim-consumption-scale').value = config.consumption_scale;
       document.getElementById('sim-latitude').value = config.latitude;
+      if (updateBaseline) simulatorDisplayedConfig = readSimulatorForm();
     }
 
-    async function loadSimulatorConfig() {
-      const status = document.getElementById('sim-control-status');
-      try {
-        const response = await fetch('/api/simulator/config', { cache: 'no-store' });
-        const config = await response.json();
-        if (!response.ok) throw new Error(config.error || 'No se pudo leer la configuración');
-        simulatorDefaultConfig = config.defaults;
-        document.getElementById('sim-reset').disabled = !simulatorDefaultConfig;
-        showSimulatorConfig(config);
-        status.textContent = config.mqtt_connected ? 'Simulador conectado por MQTT' : 'Broker MQTT desconectado';
-      } catch (error) {
-        status.textContent = 'No se pudo leer la configuración';
-      }
-    }
-
-    async function saveSimulatorConfig() {
-      const button = document.getElementById('sim-apply');
-      const resetButton = document.getElementById('sim-reset');
-      const status = document.getElementById('sim-control-status');
-      button.disabled = true;
-      resetButton.disabled = true;
-      status.textContent = 'Enviando configuración…';
-      const payload = {
+    function readSimulatorForm() {
+      return {
         paused: document.getElementById('sim-paused').checked,
         battery_capacity_kwh: Number(document.getElementById('sim-battery-capacity').value),
         battery_charge_efficiency: Number(document.getElementById('sim-battery-charge-efficiency').value),
@@ -539,8 +586,68 @@
         consumption_scale: Number(document.getElementById('sim-consumption-scale').value),
         latitude: Number(document.getElementById('sim-latitude').value),
       };
+    }
+
+    function validateNumericFields(section, status) {
+      const invalidField = [...section.querySelectorAll('input[type="number"]')].find((field) => (
+        field.value.trim() === '' || !field.checkValidity()
+      ));
+      if (!invalidField) return true;
+
+      invalidField.focus();
+      invalidField.reportValidity();
+      status.textContent = 'Completa el campo numérico y respeta el valor permitido antes de guardar.';
+      return false;
+    }
+
+    async function loadSimulatorConfig() {
+      if (simulatorConfigLoading || simulatorDefaultConfig) return;
+      simulatorConfigLoading = true;
+      if (simulatorConfigRetryTimer !== null) {
+        window.clearTimeout(simulatorConfigRetryTimer);
+        simulatorConfigRetryTimer = null;
+      }
+      const status = document.getElementById('sim-control-status');
       try {
-        const response = await fetch('/api/simulator/config', {
+        const response = await fetchWithTimeout('/api/simulator/config', { cache: 'no-store' });
+        const config = await response.json();
+        if (!response.ok) throw new Error(config.error || 'No se pudo leer la configuración');
+        simulatorDefaultConfig = config.defaults;
+        document.getElementById('sim-reset').disabled = !simulatorDefaultConfig;
+        showSimulatorConfig(config);
+        status.textContent = config.mqtt_connected ? 'Simulador conectado por MQTT' : 'Broker MQTT desconectado';
+      } catch (error) {
+        status.textContent = 'No se pudo leer la configuración; se reintentará en unos segundos.';
+        simulatorConfigRetryTimer = window.setTimeout(() => {
+          simulatorConfigRetryTimer = null;
+          if (!document.hidden) loadSimulatorConfig();
+        }, 5000);
+      } finally {
+        simulatorConfigLoading = false;
+      }
+    }
+
+    async function saveSimulatorConfig() {
+      const button = document.getElementById('sim-apply');
+      const resetButton = document.getElementById('sim-reset');
+      const status = document.getElementById('sim-control-status');
+      const simulatorSection = document.querySelector('section[aria-label="Controles del simulador"]');
+      if (!validateNumericFields(simulatorSection, status)) return;
+      const values = readSimulatorForm();
+      const payload = Object.fromEntries(Object.entries(values).filter(([key, value]) => (
+        !simulatorDisplayedConfig || value !== simulatorDisplayedConfig[key]
+      )));
+      if (!Object.keys(payload).length) {
+        status.textContent = 'No hay cambios que aplicar.';
+        return;
+      }
+      const simulatorFields = [...simulatorSection.querySelectorAll('input, select')];
+      button.disabled = true;
+      resetButton.disabled = true;
+      simulatorFields.forEach((field) => { field.disabled = true; });
+      status.textContent = 'Enviando configuración…';
+      try {
+        const response = await fetchWithTimeout('/api/simulator/config', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
@@ -556,18 +663,27 @@
       } finally {
         button.disabled = false;
         resetButton.disabled = !simulatorDefaultConfig;
+        simulatorFields.forEach((field) => { field.disabled = false; });
       }
     }
 
     async function resetSimulatorConfig() {
       if (!simulatorDefaultConfig) return;
-      showSimulatorConfig(simulatorDefaultConfig);
+      showSimulatorConfig(simulatorDefaultConfig, false);
       await saveSimulatorConfig();
     }
 
-    function showTariffConfig(tariff) {
+    function showTariffConfig(tariff, updateBaseline = true) {
       document.getElementById('tariff-import-price').value = tariff.import_eur_kwh;
       document.getElementById('tariff-export-price').value = tariff.export_eur_kwh;
+      if (updateBaseline) tariffDisplayedConfig = readTariffForm();
+    }
+
+    function readTariffForm() {
+      return {
+        import_eur_kwh: Number(document.getElementById('tariff-import-price').value),
+        export_eur_kwh: Number(document.getElementById('tariff-export-price').value),
+      };
     }
 
     function showTariffHistory(history) {
@@ -594,9 +710,15 @@
     }
 
     async function loadTariffConfig() {
+      if (tariffConfigLoading || tariffDefaultConfig) return;
+      tariffConfigLoading = true;
+      if (tariffConfigRetryTimer !== null) {
+        window.clearTimeout(tariffConfigRetryTimer);
+        tariffConfigRetryTimer = null;
+      }
       const status = document.getElementById('tariff-status');
       try {
-        const response = await fetch('/api/tariff', { cache: 'no-store' });
+        const response = await fetchWithTimeout('/api/tariff', { cache: 'no-store' });
         const result = await response.json();
         if (!response.ok) throw new Error(result.error || 'No se pudieron leer las tarifas');
         tariffDefaultConfig = result.defaults;
@@ -605,7 +727,13 @@
         document.getElementById('tariff-reset').disabled = !tariffDefaultConfig;
         status.textContent = 'Tarifas listas';
       } catch (error) {
-        status.textContent = 'No se pudieron leer las tarifas';
+        status.textContent = 'No se pudieron leer las tarifas; se reintentará en unos segundos.';
+        tariffConfigRetryTimer = window.setTimeout(() => {
+          tariffConfigRetryTimer = null;
+          if (!document.hidden) loadTariffConfig();
+        }, 5000);
+      } finally {
+        tariffConfigLoading = false;
       }
     }
 
@@ -613,17 +741,29 @@
       const saveButton = document.getElementById('tariff-save');
       const resetButton = document.getElementById('tariff-reset');
       const status = document.getElementById('tariff-status');
+      const tariffSection = document.querySelector('section[aria-label="Configuración de tarifas energéticas"]');
+      if (!validateNumericFields(tariffSection, status)) return;
+      const values = readTariffForm();
+      const payload = Object.fromEntries(Object.entries(values).filter(([key, value]) => (
+        !tariffDisplayedConfig || value !== tariffDisplayedConfig[key]
+      )));
+      if (!Object.keys(payload).length) {
+        status.textContent = 'No hay cambios que aplicar.';
+        return;
+      }
+      const tariffFields = [
+        document.getElementById('tariff-import-price'),
+        document.getElementById('tariff-export-price'),
+      ];
       saveButton.disabled = true;
       resetButton.disabled = true;
+      tariffFields.forEach((field) => { field.disabled = true; });
       status.textContent = 'Guardando tarifas…';
       try {
-        const response = await fetch('/api/tariff', {
+        const response = await fetchWithTimeout('/api/tariff', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            import_eur_kwh: Number(document.getElementById('tariff-import-price').value),
-            export_eur_kwh: Number(document.getElementById('tariff-export-price').value),
-          }),
+          body: JSON.stringify(payload),
         });
         const result = await response.json();
         if (!response.ok) throw new Error(result.error || 'No se pudieron guardar las tarifas');
@@ -637,12 +777,13 @@
       } finally {
         saveButton.disabled = false;
         resetButton.disabled = !tariffDefaultConfig;
+        tariffFields.forEach((field) => { field.disabled = false; });
       }
     }
 
     async function resetTariffConfig() {
       if (!tariffDefaultConfig) return;
-      showTariffConfig(tariffDefaultConfig);
+      showTariffConfig(tariffDefaultConfig, false);
       await saveTariffConfig();
     }
 
@@ -655,7 +796,7 @@
       }
       energyRefreshInProgress = true;
       try {
-        const response = await fetch('/api/energy', { cache: 'no-store' });
+        const response = await fetchWithTimeout('/api/energy', { cache: 'no-store' });
         if (!response.ok) throw new Error('No se pudo calcular la energía');
         const data = await response.json();
         for (const metric of ['production', 'consumption', 'balance']) {
@@ -711,7 +852,7 @@
       const note = document.getElementById('daily-energy-note');
       const rows = document.getElementById('daily-energy-rows');
       try {
-        const response = await fetch(`/api/energy/daily?days=${selectedDailyDays}`, { cache: 'no-store' });
+        const response = await fetchWithTimeout(`/api/energy/daily?days=${selectedDailyDays}`, { cache: 'no-store' });
         const data = await response.json();
         if (requestSequence !== dailyEnergyRequestSequence) return;
         if (!response.ok) throw new Error(data.error || 'No se pudo calcular la energía diaria');
@@ -719,6 +860,15 @@
         const metrics = ['production', 'consumption', 'balance', 'grid_import', 'grid_export'];
         const totals = Object.fromEntries(metrics.map((metric) => [metric, { kwh: 0, hasData: false, coveredHours: 0 }]));
         const costTotals = Object.fromEntries(['import', 'export', 'net'].map((type) => [type, { eur: 0, hasData: false }]));
+        const costClass = (type, amount) => type === 'import'
+          ? 'cost-import'
+          : type === 'export'
+            ? 'cost-credit'
+            : amount < 0
+              ? 'cost-net-negative'
+              : amount > 0
+                ? 'cost-net-positive'
+                : 'cost-net-zero';
         let periodHours = 0;
         const currentDate = data.days[data.days.length - 1]?.date;
         for (const day of [...data.days].reverse()) {
@@ -750,8 +900,10 @@
             const cell = document.createElement('td');
             const value = day[field];
             if (value != null) {
-              costTotals[type].eur += Number(value);
+              const amount = Number(value);
+              costTotals[type].eur += amount;
               costTotals[type].hasData = true;
+              cell.classList.add(costClass(type, amount));
             }
             cell.textContent = value == null
               ? '—'
@@ -781,6 +933,7 @@
           cell.textContent = total.hasData
             ? total.eur.toLocaleString('es-ES', { style: 'currency', currency: 'EUR' })
             : '—';
+          if (total.hasData) cell.classList.add(costClass(type, total.eur));
           totalRow.append(cell);
         }
         const totalCoverage = document.createElement('td');
@@ -795,40 +948,47 @@
       }
     }
 
-    async function updateChart() {
+    async function updateChart(statusRequest = Promise.resolve()) {
+      const metric = selectedMetric;
+      const hours = selectedHours;
       document.getElementById('export-chart-png').disabled = true;
-      const response = await fetch(`/api/readings?metric=${selectedMetric}&hours=${selectedHours}`, { cache: 'no-store' });
+      const response = await fetchWithTimeout(`/api/readings?metric=${metric}&hours=${hours}`, { cache: 'no-store' });
+      if (metric !== selectedMetric || hours !== selectedHours) return;
       if (!response.ok) throw new Error('No se pudo leer el histórico');
-      latestReadings = (await response.json()).readings;
+      const data = await response.json();
+      if (metric !== selectedMetric || hours !== selectedHours) return;
+      await statusRequest.catch(() => {});
+      if (metric !== selectedMetric || hours !== selectedHours) return;
+      latestReadings = data.readings;
       drawChart(latestReadings);
       document.getElementById('export-chart-png').disabled = latestReadings.length === 0;
-      const info = metrics[selectedMetric];
-      const periodLabel = selectedHours === 720
+      const info = metrics[metric];
+      const periodLabel = hours === 720
         ? 'últimos 30 días'
-        : selectedHours === 168
+        : hours === 168
           ? 'últimos 7 días'
-          : `últimos ${selectedHours} h`;
-      const metricLabel = selectedMetric === 'battery_energy'
+          : `últimos ${hours} h`;
+      const metricLabel = metric === 'battery_energy'
         ? `${info.label} · capacidad actual`
-        : ['grid_import', 'grid_export'].includes(selectedMetric)
+        : ['grid_import', 'grid_export'].includes(metric)
           ? `${info.label} · estimación sin batería`
           : info.label;
-      const batteryLimitsLabel = selectedMetric === 'battery'
+      const batteryLimitsLabel = metric === 'battery'
         ? ` · reserva ${batteryLimits.min} % / máximo ${batteryLimits.max} %`
         : '';
       document.getElementById('chart-subtitle').textContent = `${metricLabel} · ${periodLabel}${batteryLimitsLabel}`;
-      document.getElementById('legend-label').textContent = selectedMetric === 'battery'
+      document.getElementById('legend-label').textContent = metric === 'battery'
         ? `${info.label} (%) · naranja: reserva / verde: máximo`
         : `${info.label} (${info.unit})`;
       document.getElementById('legend-line').style.background = info.color;
-      document.getElementById('export-csv').href = `/api/export.csv?metric=${selectedMetric}&hours=${selectedHours}`;
-      document.getElementById('export-all-csv').href = `/api/export.csv?metric=${selectedMetric}&all=1`;
     }
 
     function drawChart(readings) {
       const canvas = document.getElementById('history-chart');
       const empty = document.getElementById('chart-empty');
       const selectedTimestamp = chartPoints[keyboardPointIndex]?.reading.timestamp;
+      const tooltipElement = document.getElementById('chart-tooltip');
+      const visibleTooltipTimestamp = tooltipElement.hidden ? null : activeTooltipTimestamp;
       const bounds = canvas.getBoundingClientRect();
       const ratio = window.devicePixelRatio || 1;
       canvas.width = Math.max(1, Math.floor(bounds.width * ratio));
@@ -842,13 +1002,14 @@
       if (!readings.length) {
         chartPoints = [];
         keyboardPointIndex = 0;
+        activeTooltipTimestamp = null;
         canvas.setAttribute('aria-label', `${metrics[selectedMetric].label}, sin lecturas para el periodo seleccionado.`);
         empty.querySelector('strong').textContent = hasKnownReadings ? 'Sin lecturas en este periodo' : 'Esperando mediciones';
         empty.querySelector('span').textContent = hasKnownReadings
           ? 'Elige otro periodo o espera una lectura de esta magnitud.'
           : 'El gráfico aparecerá al recibir los primeros datos.';
         empty.hidden = false;
-        document.getElementById('chart-tooltip').hidden = true;
+        tooltipElement.hidden = true;
         return;
       }
       empty.hidden = true;
@@ -908,6 +1069,15 @@
       chartPoints = coords.map((point, index) => ({ ...point, reading: readings[index] }));
       const selectedIndex = readings.findIndex((reading) => reading.timestamp === selectedTimestamp);
       keyboardPointIndex = selectedIndex >= 0 ? selectedIndex : chartPoints.length - 1;
+      if (visibleTooltipTimestamp) {
+        const tooltipIndex = readings.findIndex((reading) => reading.timestamp === visibleTooltipTimestamp);
+        if (tooltipIndex >= 0) {
+          showChartTooltip(chartPoints[tooltipIndex]);
+        } else {
+          tooltipElement.hidden = true;
+          activeTooltipTimestamp = null;
+        }
+      }
       canvas.setAttribute('aria-label', `${info.label}, ${chartPoints.length} lecturas. Usa las flechas izquierda y derecha para explorar el gráfico.`);
       context.beginPath();
       coords.forEach((point, index) => index ? context.lineTo(point.x, point.y) : context.moveTo(point.x, point.y));
@@ -924,8 +1094,11 @@
       refreshInProgress = true;
       try {
         document.getElementById('error-banner').classList.remove('visible');
-        await updateStatus();
-        await updateChart();
+        const statusRequest = updateStatus();
+        const chartRequest = updateChart(statusRequest);
+        const results = await Promise.allSettled([statusRequest, chartRequest]);
+        const failedRequest = results.find((result) => result.status === 'rejected');
+        if (failedRequest) throw failedRequest.reason;
       } catch (error) {
         document.getElementById('error-banner').classList.add('visible');
       } finally {
@@ -968,7 +1141,7 @@
     document.getElementById('copy-view-link').addEventListener('click', async () => {
       const button = document.getElementById('copy-view-link');
       try {
-        await navigator.clipboard.writeText(window.location.href);
+        await copyTextToClipboard(window.location.href);
         button.textContent = 'Enlace copiado';
       } catch (error) {
         button.textContent = 'Copia la URL del navegador';
@@ -1061,20 +1234,53 @@
       chartTooltip.style.left = `${Math.max(8, Math.min(bounds.width - 155, point.x + 12))}px`;
       chartTooltip.style.top = `${Math.max(8, point.y - 54)}px`;
       chartTooltip.hidden = false;
+      activeTooltipTimestamp = point.reading.timestamp;
       return { formattedTime, formattedValue, info };
     }
-    historyCanvas.addEventListener('pointermove', (event) => {
-      if (!chartPoints.length) return;
-      const bounds = historyCanvas.getBoundingClientRect();
-      const pointerX = event.clientX - bounds.left;
+    function nearestChartPoint(pointerX) {
       let nearest = chartPoints[0];
       for (const point of chartPoints) {
         if (Math.abs(point.x - pointerX) < Math.abs(nearest.x - pointerX)) nearest = point;
       }
-      if (Math.abs(nearest.x - pointerX) > 24) { chartTooltip.hidden = true; return; }
+      return nearest;
+    }
+    function announceChartPoint(point) {
+      const selected = showChartTooltip(point);
+      document.getElementById('chart-announcement').textContent = `${selected.info.label}: ${selected.formattedValue} ${selected.info.unit}, ${selected.formattedTime}. Punto ${keyboardPointIndex + 1} de ${chartPoints.length}.`;
+    }
+    historyCanvas.addEventListener('pointermove', (event) => {
+      if (!chartPoints.length || event.pointerType === 'touch') return;
+      const bounds = historyCanvas.getBoundingClientRect();
+      const pointerX = event.clientX - bounds.left;
+      const nearest = nearestChartPoint(pointerX);
+      if (Math.abs(nearest.x - pointerX) > 24) {
+        chartTooltip.hidden = true;
+        activeTooltipTimestamp = null;
+        return;
+      }
       showChartTooltip(nearest);
     });
+    historyCanvas.addEventListener('pointerdown', (event) => {
+      if (event.pointerType !== 'touch' || !chartPoints.length) return;
+      const pointerX = event.clientX - historyCanvas.getBoundingClientRect().left;
+      const point = nearestChartPoint(pointerX);
+      keyboardPointIndex = chartPoints.indexOf(point);
+      historyCanvas.focus({ preventScroll: true });
+      announceChartPoint(point);
+    });
+    document.addEventListener('pointerdown', (event) => {
+      if (event.pointerType === 'touch' && !historyCanvas.contains(event.target)) {
+        chartTooltip.hidden = true;
+        activeTooltipTimestamp = null;
+      }
+    });
     historyCanvas.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        chartTooltip.hidden = true;
+        activeTooltipTimestamp = null;
+        document.getElementById('chart-announcement').textContent = 'Información del punto cerrada.';
+        return;
+      }
       if (!chartPoints.length) return;
       if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
       event.preventDefault();
@@ -1083,10 +1289,14 @@
       if (event.key === 'Home') keyboardPointIndex = 0;
       if (event.key === 'End') keyboardPointIndex = chartPoints.length - 1;
       const point = chartPoints[keyboardPointIndex];
-      const selected = showChartTooltip(point);
-      document.getElementById('chart-announcement').textContent = `${selected.info.label}: ${selected.formattedValue} ${selected.info.unit}, ${selected.formattedTime}. Punto ${keyboardPointIndex + 1} de ${chartPoints.length}.`;
+      announceChartPoint(point);
     });
-    historyCanvas.addEventListener('pointerleave', () => { chartTooltip.hidden = true; });
+    historyCanvas.addEventListener('pointerleave', (event) => {
+      if (event.pointerType !== 'touch') {
+        chartTooltip.hidden = true;
+        activeTooltipTimestamp = null;
+      }
+    });
     updateChartControls();
     updateDailyControls();
     refresh();
@@ -1099,6 +1309,8 @@
       refresh();
       updateEnergy();
       updateDailyEnergy();
+      if (!simulatorDefaultConfig) loadSimulatorConfig();
+      if (!tariffDefaultConfig) loadTariffConfig();
     });
     window.setInterval(() => { if (!document.hidden) refresh(); }, 3000);
     window.setInterval(() => { if (!document.hidden) updateEnergy(); }, 60000);

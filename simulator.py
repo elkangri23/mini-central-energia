@@ -32,11 +32,13 @@ BATTERY_MIN_SOC_PERCENT = min(99.0, max(0.0, float(os.getenv("BATTERY_MIN_SOC_PE
 BATTERY_MAX_SOC_PERCENT = min(100.0, max(1.0, float(os.getenv("BATTERY_MAX_SOC_PERCENT", "95"))))
 if BATTERY_MIN_SOC_PERCENT >= BATTERY_MAX_SOC_PERCENT:
     raise ValueError("BATTERY_MIN_SOC_PERCENT debe ser menor que BATTERY_MAX_SOC_PERCENT")
-DUPLICATE_EVERY = max(0, int(os.getenv("SIMULATOR_DUPLICATE_EVERY", "0")))
-DELAY_EVERY = max(0, int(os.getenv("SIMULATOR_DELAY_EVERY", "0")))
-DELAY_SECONDS = max(0.0, float(os.getenv("SIMULATOR_DELAY_SECONDS", "8")))
-INVALID_EVERY = max(0, int(os.getenv("SIMULATOR_INVALID_EVERY", "0")))
+DUPLICATE_EVERY = min(10000, max(0, int(os.getenv("SIMULATOR_DUPLICATE_EVERY", "0"))))
+DELAY_EVERY = min(10000, max(0, int(os.getenv("SIMULATOR_DELAY_EVERY", "0"))))
+DELAY_SECONDS = min(300.0, max(0.0, float(os.getenv("SIMULATOR_DELAY_SECONDS", "8"))))
+INVALID_EVERY = min(10000, max(0, int(os.getenv("SIMULATOR_INVALID_EVERY", "0"))))
 INVALID_KIND = os.getenv("SIMULATOR_INVALID_KIND", "unit")
+if INVALID_KIND not in ("unit", "range"):
+    raise ValueError("SIMULATOR_INVALID_KIND debe ser 'unit' o 'range'")
 SIMULATOR_TIMEZONE = ZoneInfo(os.getenv("SIMULATOR_TIMEZONE", "Europe/Madrid"))
 SIMULATOR_LATITUDE = min(90.0, max(-90.0, float(os.getenv("SIMULATOR_LATITUDE", "40.4168"))))
 SIMULATOR_SOLAR_PEAK_KW = min(30.0, max(0.0, float(os.getenv("SIMULATOR_SOLAR_PEAK_KW", "5.2"))))

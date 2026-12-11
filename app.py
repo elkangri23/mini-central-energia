@@ -69,6 +69,7 @@ TARIFF_HISTORY = [{"effective_at": "1970-01-01T00:00:00.000Z", **TARIFF_DEFAULTS
 _tariff_lock = threading.Lock()
 ENERGY_WINDOW_HOURS = 24
 MAX_ENERGY_GAP_SECONDS = 120
+MAX_MQTT_PAYLOAD_BYTES = 4096
 ENERGY_TIMEZONE = ZoneInfo(os.getenv("SIMULATOR_TIMEZONE", "Europe/Madrid"))
 METRICS = {
     "production": {"label": "Producción solar", "unit": "kW", "topic": "energy/production", "min": 0, "max": 30},
@@ -90,15 +91,17 @@ SIMULATOR_CONTROL = {
     "battery_discharge_efficiency": BATTERY_DISCHARGE_EFFICIENCY,
     "battery_min_soc_percent": BATTERY_MIN_SOC_PERCENT,
     "battery_max_soc_percent": BATTERY_MAX_SOC_PERCENT,
-    "duplicate_every": max(0, int(os.getenv("SIMULATOR_DUPLICATE_EVERY", "0"))),
-    "delay_every": max(0, int(os.getenv("SIMULATOR_DELAY_EVERY", "0"))),
-    "delay_seconds": max(0.0, float(os.getenv("SIMULATOR_DELAY_SECONDS", "8"))),
-    "invalid_every": max(0, int(os.getenv("SIMULATOR_INVALID_EVERY", "0"))),
+    "duplicate_every": min(10000, max(0, int(os.getenv("SIMULATOR_DUPLICATE_EVERY", "0")))),
+    "delay_every": min(10000, max(0, int(os.getenv("SIMULATOR_DELAY_EVERY", "0")))),
+    "delay_seconds": min(300.0, max(0.0, float(os.getenv("SIMULATOR_DELAY_SECONDS", "8")))),
+    "invalid_every": min(10000, max(0, int(os.getenv("SIMULATOR_INVALID_EVERY", "0")))),
     "invalid_kind": os.getenv("SIMULATOR_INVALID_KIND", "unit"),
     "solar_peak_kw": min(30.0, max(0.0, float(os.getenv("SIMULATOR_SOLAR_PEAK_KW", "5.2")))),
     "consumption_scale": min(10.0, max(0.1, float(os.getenv("SIMULATOR_CONSUMPTION_SCALE", "1.0")))),
     "latitude": min(90.0, max(-90.0, float(os.getenv("SIMULATOR_LATITUDE", "40.4168")))),
 }
+if SIMULATOR_CONTROL["invalid_kind"] not in ("unit", "range"):
+    raise ValueError("SIMULATOR_INVALID_KIND debe ser 'unit' o 'range'")
 SIMULATOR_DEFAULT_CONTROL = dict(SIMULATOR_CONTROL)
 _simulator_control_lock = threading.Lock()
 _simulator_config_update_lock = threading.Lock()
@@ -261,17 +264,17 @@ def persist_simulator_config(config: dict) -> None:
         )
 
 
-def validate_tariff_config(payload: object) -> dict:
+def validate_tariff_config(payload: object, current: dict | None = None) -> dict:
     if not isinstance(payload, dict):
         raise ValueError("El cuerpo debe ser un objeto JSON")
     allowed = {"import_eur_kwh", "export_eur_kwh"}
     unknown = set(payload) - allowed
     if unknown:
         raise ValueError(f"Parámetros desconocidos: {', '.join(sorted(unknown))}")
-    if set(payload) != allowed:
-        raise ValueError("Indica las dos tarifas")
-    tariff = {}
-    for key in sorted(allowed):
+    if not payload:
+        raise ValueError("Indica al menos una tarifa")
+    tariff = dict(TARIFF_DEFAULTS if current is None else current)
+    for key in sorted(payload):
         value = payload[key]
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise ValueError(f"{key} debe ser un número entre 0 y 10 €/kWh")
@@ -319,14 +322,21 @@ def get_tariff_history() -> list[dict]:
         return [dict(change) for change in TARIFF_HISTORY]
 
 
+def tariff_history_index(timestamp_iso: str, history: list[dict]) -> int:
+    low = 0
+    high = len(history)
+    while low < high:
+        middle = (low + high) // 2
+        if history[middle]["effective_at"] <= timestamp_iso:
+            low = middle + 1
+        else:
+            high = middle
+    return low - 1
+
+
 def tariff_for_timestamp(timestamp: datetime, history: list[dict]) -> dict:
     timestamp_iso = timestamp.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-    applicable = history[0]
-    for change in history:
-        if change["effective_at"] > timestamp_iso:
-            break
-        applicable = change
-    return applicable
+    return history[max(0, tariff_history_index(timestamp_iso, history))]
 
 
 def normalize_timestamp(value: object) -> str:
@@ -342,6 +352,8 @@ def store_message(topic: str, raw_payload: bytes) -> tuple[bool, float]:
     metric = next((name for name, item in METRICS.items() if item["topic"] == topic), None)
     if metric is None:
         raise ValueError("tópico no reconocido")
+    if len(raw_payload) > MAX_MQTT_PAYLOAD_BYTES:
+        raise ValueError(f"el mensaje supera el límite de {MAX_MQTT_PAYLOAD_BYTES} bytes")
     payload = json.loads(raw_payload.decode("utf-8"))
     if not isinstance(payload, dict):
         raise ValueError("el mensaje debe ser un objeto JSON")
@@ -521,10 +533,12 @@ def calculate_balance_costs(
     if duration <= 0:
         return 0.0, 0.0
     boundaries = [start_time]
-    for change in history:
-        effective_at = datetime.fromisoformat(change["effective_at"].replace("Z", "+00:00"))
-        if start_time < effective_at < end_time:
-            boundaries.append(effective_at)
+    start_iso = start_time.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    end_iso = end_time.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    change_index = tariff_history_index(start_iso, history) + 1
+    while change_index < len(history) and history[change_index]["effective_at"] < end_iso:
+        boundaries.append(datetime.fromisoformat(history[change_index]["effective_at"].replace("Z", "+00:00")))
+        change_index += 1
     boundaries.append(end_time)
 
     import_cost = 0.0
@@ -583,10 +597,13 @@ def calculate_energy(metric: str, tariff_history: list[dict] | None = None) -> d
     else:
         tariff_history = []
     covered_seconds = 0.0
+    reading_count = 0
     previous = None
     for row in rows:
         current_time = datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00"))
         current_value = float(row["value"])
+        if cutoff <= current_time <= now:
+            reading_count += 1
         if previous is not None:
             previous_time, previous_value = previous
             interval = (current_time - previous_time).total_seconds()
@@ -621,7 +638,7 @@ def calculate_energy(metric: str, tariff_history: list[dict] | None = None) -> d
         "kwh": round(energy_kwh, 3) if covered_seconds else None,
         "coverage_percent": round(coverage, 1),
         "covered_minutes": round(covered_seconds / 60, 1),
-        "reading_count": len(rows),
+        "reading_count": reading_count,
         "max_gap_seconds": MAX_ENERGY_GAP_SECONDS,
     }
     if metric == "balance":
@@ -635,6 +652,7 @@ def calculate_energy(metric: str, tariff_history: list[dict] | None = None) -> d
 
 def calculate_daily_energy(days: int = 7) -> dict:
     tariff_config = get_tariff_config()
+    tariff = tariff_config["tariff"]
     tariff_history = tariff_config["history"]
     now = datetime.now(ENERGY_TIMEZONE)
     today = now.date()
@@ -777,6 +795,19 @@ def calculate_daily_energy(days: int = 7) -> dict:
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
+    def end_headers(self) -> None:
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "same-origin")
+        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; "
+            "form-action 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+            "connect-src 'self'; img-src 'self' data:; font-src 'self'",
+        )
+        super().end_headers()
+
     def send_json(self, data: object, status: int = 200) -> None:
         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
@@ -829,9 +860,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         try:
             payload = json.loads(self.rfile.read(length).decode("utf-8"))
             if parsed.path == "/api/tariff":
-                tariff = validate_tariff_config(payload)
                 try:
                     with _tariff_lock:
+                        tariff = validate_tariff_config(payload, TARIFF_SETTINGS)
                         changed = tariff != TARIFF_SETTINGS
                         if changed:
                             change = persist_tariff_config(tariff)
@@ -904,9 +935,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
             validated["invalid_kind"] = value
         if "delay_seconds" in payload:
             value = payload["delay_seconds"]
-            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 <= value <= 300:
+            try:
+                numeric_value = float(value)
+            except (OverflowError, TypeError, ValueError):
+                numeric_value = math.nan
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(numeric_value) or not 0 <= numeric_value <= 300:
                 raise ValueError("delay_seconds debe estar entre 0 y 300")
-            validated["delay_seconds"] = float(value)
+            validated["delay_seconds"] = numeric_value
         for key, minimum, maximum in (
             ("battery_capacity_kwh", 0.1, 1000),
             ("battery_charge_efficiency", 0.1, 1),
@@ -919,9 +954,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
         ):
             if key in payload:
                 value = payload[key]
-                if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not minimum <= value <= maximum:
+                try:
+                    numeric_value = float(value)
+                except (OverflowError, TypeError, ValueError):
+                    numeric_value = math.nan
+                if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(numeric_value) or not minimum <= numeric_value <= maximum:
                     raise ValueError(f"{key} debe estar entre {minimum} y {maximum}")
-                validated[key] = float(value)
+                validated[key] = numeric_value
         if "paused" in payload:
             if not isinstance(payload["paused"], bool):
                 raise ValueError("paused debe ser true o false")
