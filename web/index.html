@@ -517,7 +517,7 @@
           ? 'Simulador pausado desde el panel. Reanuda las publicaciones en Experimentos del simulador.'
           : anySourceOnline
             ? `El simulador envía mediciones por MQTT. Se marcan como atrasadas tras ${status.stale_after_seconds} segundos sin datos.`
-            : 'No llegan mediciones recientes. Comprueba el simulador y el broker MQTT.';
+            : 'No llegan mediciones recientes. El broker está conectado; comprueba el simulador y sus publicaciones.';
       document.getElementById('last-updated').textContent = `Última consulta · ${new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`;
     }
 

@@ -2,6 +2,11 @@ services:
   broker:
     image: eclipse-mosquitto:2
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     ports:
       - "127.0.0.1:1883:1883"
     volumes:
@@ -12,6 +17,18 @@ services:
     build: .
     command: python app.py
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
     environment:
       MQTT_HOST: broker
       MQTT_PORT: "1883"
@@ -53,6 +70,18 @@ services:
     build: .
     command: python simulator.py
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
     environment:
       MQTT_HOST: broker
       MQTT_PORT: "1883"

@@ -22,7 +22,7 @@ Abre [http://localhost:8000](http://localhost:8000) (o el puerto indicado por `H
 
 Docker marca el servicio de ingesta como saludable cuando responden HTTP y SQLite. Si MQTT se desconecta, el estado de salud sigue indicando que el ingestor puede responder y el endpoint `/healthz` informa del broker por separado.
 
-El historial y la configuración de los experimentos se conservan en el volumen `energy-data`; el nivel de batería simulado se guarda en `simulator-data`, incluso al recrear los contenedores. Para borrar todos los datos locales de la maqueta, ejecuta `docker compose down -v`.
+El historial y la configuración de los experimentos se conservan en el volumen `energy-data`; el nivel de batería simulado se guarda en `simulator-data`, incluso al recrear los contenedores. Los contenedores del ingestor y el simulador usan una raíz de solo lectura y escriben en esos volúmenes y en `/tmp`. Docker conserva como máximo tres archivos de log de 10 MB por servicio. Para borrar todos los datos locales de la maqueta, ejecuta `docker compose down -v`.
 
 ## Qué incluye
 

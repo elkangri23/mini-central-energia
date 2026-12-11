@@ -11,9 +11,10 @@ import signal
 import sqlite3
 import threading
 from datetime import datetime, timedelta, timezone
+from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import ParseResult, parse_qs, urlparse
 from zoneinfo import ZoneInfo
 
 import paho.mqtt.client as mqtt
@@ -766,14 +767,14 @@ def calculate_daily_energy(days: int = 7) -> dict:
                 window_seconds = buckets[index]["duration_seconds"]
                 coverage = min(100.0, duration_seconds * 100 / window_seconds) if window_seconds else 0.0
                 result[index]["series"][metric] = {
-                    "kwh": round(total["energy_kwh"], 3) if duration_seconds else None,
+                    "kwh": round(total["energy_kwh"], 6) if duration_seconds else None,
                     "coverage_percent": round(coverage, 1),
                     "covered_minutes": round(duration_seconds / 60, 1),
                 }
                 if metric == "balance":
                     for derived_metric, key in (("grid_import", "grid_import_kwh"), ("grid_export", "grid_export_kwh")):
                         result[index]["series"][derived_metric] = {
-                            "kwh": round(total[key], 3) if duration_seconds else None,
+                            "kwh": round(total[key], 6) if duration_seconds else None,
                             "coverage_percent": round(coverage, 1),
                             "covered_minutes": round(duration_seconds / 60, 1),
                         }
@@ -796,11 +797,20 @@ def calculate_daily_energy(days: int = 7) -> dict:
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
+    def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
+        self.close_connection = True
+        try:
+            description = HTTPStatus(code).phrase
+        except ValueError:
+            description = "Error HTTP"
+        self.send_json({"error": description}, code)
+
     def end_headers(self) -> None:
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "same-origin")
         self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        self.send_header("Cache-Control", "no-store")
         self.send_header(
             "Content-Security-Policy",
             "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; "
@@ -814,12 +824,20 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body)
 
+    def parsed_request_url(self) -> ParseResult | None:
+        try:
+            return urlparse(self.path)
+        except ValueError:
+            self.send_json({"error": "URL de solicitud no válida"}, 400)
+            return None
+
     def do_GET(self) -> None:
-        parsed = urlparse(self.path)
+        parsed = self.parsed_request_url()
+        if parsed is None:
+            return
         if parsed.path == "/healthz":
             self.health_payload()
         elif parsed.path == "/api/simulator/config":
@@ -846,7 +864,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.send_json({"error": "No encontrado"}, 404)
 
     def do_POST(self) -> None:
-        parsed = urlparse(self.path)
+        parsed = self.parsed_request_url()
+        if parsed is None:
+            return
         if parsed.path not in ("/api/simulator/config", "/api/tariff"):
             self.send_json({"error": "No encontrado"}, 404)
             return
@@ -1183,7 +1203,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/csv; charset=utf-8")
         self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body)
 
@@ -1203,7 +1222,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/csv; charset=utf-8")
         self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body)
 
@@ -1247,7 +1265,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/csv; charset=utf-8")
         self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
-        self.send_header("Cache-Control", "no-store")
         self.send_header("Connection", "close")
         self.end_headers()
         chunks = self.csv_chunks(metric, hours, all_history)
@@ -1343,7 +1360,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body)
 

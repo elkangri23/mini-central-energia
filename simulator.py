@@ -6,6 +6,7 @@ import json
 import math
 import os
 import random
+import signal
 import threading
 import time
 import uuid
@@ -51,6 +52,7 @@ TOPICS = {
     "battery": ("energy/battery", "%"),
 }
 connected = False
+shutdown_requested = threading.Event()
 control_lock = threading.Lock()
 control = {
     "paused": False,
@@ -239,19 +241,24 @@ def save_battery_state(battery: float) -> None:
     os.replace(temporary_path, STATE_PATH)
 
 
+def handle_termination_signal(_signum, _frame) -> None:
+    shutdown_requested.set()
+
+
 def main() -> None:
     global connected
     client = mqtt.Client(CallbackAPIVersion.VERSION2, client_id="central-energia-simulator")
     client.on_connect = on_connect
     client.on_disconnect = on_disconnect
     client.on_message = on_message
+    signal.signal(signal.SIGTERM, handle_termination_signal)
     client.connect_async(MQTT_HOST, MQTT_PORT, keepalive=60)
     client.loop_start()
     battery = load_battery_state()
     cycle = 0
     last_sample_monotonic = None
     try:
-        while True:
+        while not shutdown_requested.is_set():
             settings = get_control()
             if connected and not settings["paused"]:
                 cycle += 1
@@ -304,7 +311,8 @@ def main() -> None:
                 )
             else:
                 last_sample_monotonic = None
-            time.sleep(INTERVAL)
+            if shutdown_requested.wait(INTERVAL):
+                break
     except KeyboardInterrupt:
         pass
     finally:
