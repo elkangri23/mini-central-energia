@@ -62,6 +62,8 @@
     .diagnostics-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 14px; }
     .diagnostics-title { margin: 0; font-size: 13px; letter-spacing: -.15px; }
     .diagnostics-note { color: #929a92; font-size: 10px; }
+    .diagnostics-note.error { color: #a23c33; font-weight: 650; }
+    .diagnostics-note.running { color: #91691d; font-weight: 600; }
     .diagnostics-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 9px; }
     .diagnostic-item { min-width: 0; padding: 12px 12px 10px; border: 1px solid #edf0eb; border-radius: 11px; background: #fcfdfb; }
     .diagnostic-label { min-height: 27px; color: #778178; font-size: 10px; line-height: 1.35; }
@@ -646,7 +648,33 @@
           day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: dashboardTimeZone,
         })
         : 'hora desconocida';
-      document.getElementById('ingestion-uptime').textContent = `Contadores desde ${startedLabel} · activo ${uptimeLabel}`;
+      const retentionDays = Math.max(0, Math.floor(Number(status.data_retention_days) || 0));
+      let retentionLabel = 'retención ilimitada';
+      if (retentionDays) {
+        const lastRetentionAt = Date.parse(status.data_retention_last_run_at);
+        const lastRetentionLabel = Number.isFinite(lastRetentionAt)
+          ? new Date(lastRetentionAt).toLocaleString('es-ES', {
+            day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: dashboardTimeZone,
+          })
+          : 'pendiente';
+        if (status.data_retention_running) {
+          const currentRunDeleted = Number(status.data_retention_current_run_deleted || 0).toLocaleString('es-ES');
+          retentionLabel = `retención ${retentionDays} d · limpieza en curso (${currentRunDeleted} filas)`;
+        } else if (status.data_retention_last_success === false) {
+          const partialDeleted = Number(status.data_retention_last_deleted || 0).toLocaleString('es-ES');
+          retentionLabel = `retención ${retentionDays} d · limpieza fallida (${lastRetentionLabel}, ${partialDeleted} filas antes del fallo)`;
+        } else if (status.data_retention_last_success === true) {
+          const lastDeleted = Number(status.data_retention_last_deleted || 0).toLocaleString('es-ES');
+          const deletedTotal = Number(status.data_retention_deleted_total || 0).toLocaleString('es-ES');
+          retentionLabel = `retención ${retentionDays} d · última limpieza ${lastRetentionLabel}: ${lastDeleted} filas (desde arranque: ${deletedTotal})`;
+        } else {
+          retentionLabel = `retención ${retentionDays} d · limpieza ${lastRetentionLabel}`;
+        }
+      }
+      const uptimeNote = document.getElementById('ingestion-uptime');
+      uptimeNote.textContent = `Contadores desde ${startedLabel} · activo ${uptimeLabel} · ${retentionLabel}`;
+      uptimeNote.classList.toggle('error', retentionDays > 0 && status.data_retention_last_success === false && !status.data_retention_running);
+      uptimeNote.classList.toggle('running', retentionDays > 0 && Boolean(status.data_retention_running));
     }
 
     function updateSimulatorConnectionStatus(status) {

@@ -11,7 +11,7 @@ import signal
 import sqlite3
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from http import HTTPStatus
@@ -100,6 +100,22 @@ ENERGY_WINDOW_HOURS = 24
 MAX_ENERGY_GAP_SECONDS = int(os.getenv("MAX_ENERGY_GAP_SECONDS", "120"))
 if not 1 <= MAX_ENERGY_GAP_SECONDS <= 3600:
     raise ValueError("MAX_ENERGY_GAP_SECONDS debe estar entre 1 y 3600 segundos")
+try:
+    DATA_RETENTION_DAYS = int(os.getenv("DATA_RETENTION_DAYS", "0"))
+except ValueError as error:
+    raise ValueError("DATA_RETENTION_DAYS debe ser un entero entre 0 y 36500") from error
+if not 0 <= DATA_RETENTION_DAYS <= 36500:
+    raise ValueError("DATA_RETENTION_DAYS debe ser un entero entre 0 y 36500")
+RETENTION_DELETE_BATCH_SIZE = 10000
+_retention_lock = threading.Lock()
+_retention_stats = {
+    "last_run_at": None,
+    "last_deleted": None,
+    "deleted_total": 0,
+    "last_success": None,
+    "running": False,
+    "current_run_deleted": 0,
+}
 MAX_MQTT_PAYLOAD_BYTES = 4096
 ENERGY_TIMEZONE = ZoneInfo(os.getenv("SIMULATOR_TIMEZONE", "Europe/Madrid"))
 METRICS = {
@@ -333,6 +349,86 @@ def initialize_database() -> None:
             TARIFF_HISTORY[:] = [baseline]
         if saved_tariff is not None:
             print("Ingestor: tarifas guardadas recuperadas como base del historial", flush=True)
+
+
+def prune_expired_readings(
+    stop_event: threading.Event | None = None,
+    progress_callback: Callable[[int], None] | None = None,
+) -> int:
+    if DATA_RETENTION_DAYS == 0:
+        return 0
+    retention_window = timedelta(days=DATA_RETENTION_DAYS, seconds=MAX_ENERGY_GAP_SECONDS)
+    cutoff = datetime.now(timezone.utc) - retention_window
+    cutoff_iso = cutoff.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    deleted_total = 0
+    for metric in METRICS:
+        while stop_event is None or not stop_event.is_set():
+            with database_connection() as connection:
+                cursor = connection.execute(
+                    """DELETE FROM readings WHERE event_id IN (
+                           SELECT event_id FROM readings
+                           WHERE metric = ? AND timestamp < ?
+                           LIMIT ?
+                       )""",
+                    (metric, cutoff_iso, RETENTION_DELETE_BATCH_SIZE),
+                )
+                deleted = cursor.rowcount
+            deleted_total += deleted
+            if deleted and progress_callback is not None:
+                progress_callback(deleted)
+            if deleted < RETENTION_DELETE_BATCH_SIZE:
+                break
+    return deleted_total
+
+
+def retention_status_payload() -> dict:
+    with _retention_lock:
+        stats = dict(_retention_stats)
+    return {
+        "data_retention_days": DATA_RETENTION_DAYS,
+        "data_retention_last_run_at": stats["last_run_at"],
+        "data_retention_last_deleted": stats["last_deleted"],
+        "data_retention_deleted_total": stats["deleted_total"],
+        "data_retention_last_success": stats["last_success"],
+        "data_retention_running": stats["running"],
+        "data_retention_current_run_deleted": stats["current_run_deleted"],
+    }
+
+
+def begin_retention_run() -> None:
+    with _retention_lock:
+        _retention_stats["running"] = True
+        _retention_stats["current_run_deleted"] = 0
+
+
+def record_retention_deletion(deleted: int) -> None:
+    with _retention_lock:
+        _retention_stats["current_run_deleted"] += deleted
+        _retention_stats["deleted_total"] += deleted
+
+
+def finish_retention_run(succeeded: bool) -> None:
+    completed_at = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    with _retention_lock:
+        _retention_stats["last_run_at"] = completed_at
+        _retention_stats["last_deleted"] = _retention_stats["current_run_deleted"]
+        _retention_stats["last_success"] = succeeded
+        _retention_stats["running"] = False
+
+
+def retention_cleanup_worker(stop_event: threading.Event) -> None:
+    while not stop_event.is_set():
+        begin_retention_run()
+        try:
+            deleted = prune_expired_readings(stop_event, record_retention_deletion)
+            finish_retention_run(True)
+            if deleted:
+                print(f"Ingestor: purgadas {deleted} lecturas con más de {DATA_RETENTION_DAYS} días", flush=True)
+        except (sqlite3.Error, OSError) as error:
+            finish_retention_run(False)
+            print(f"Ingestor: no se pudo aplicar la retención del histórico ({error})", flush=True)
+        if stop_event.wait(3600):
+            break
 
 
 def persist_simulator_config(config: dict) -> None:
@@ -671,7 +767,7 @@ def query_readings(metric: str, hours: int, limit: int) -> tuple[list[dict], int
                             ROW_NUMBER() OVER (
                               PARTITION BY CASE
                                 WHEN total <= ? THEN sequence
-                                WHEN first_timestamp = last_timestamp
+                                WHEN julianday(first_timestamp) = julianday(last_timestamp)
                                   THEN CAST((sequence - 1) * (? - 1) / (total - 1) AS INTEGER)
                                 ELSE CAST(
                                   (julianday(timestamp) - julianday(first_timestamp)) * (? - 1)
@@ -701,7 +797,7 @@ def query_readings(metric: str, hours: int, limit: int) -> tuple[list[dict], int
                      SELECT event_id, metric, value, unit, source, timestamp, sequence, total,
                             CASE
                               WHEN total <= ? THEN sequence
-                              WHEN first_timestamp = last_timestamp
+                              WHEN julianday(first_timestamp) = julianday(last_timestamp)
                                 THEN CAST((sequence - 1) * (? - 1) / (total - 1) AS INTEGER)
                               ELSE CAST(
                                 (julianday(timestamp) - julianday(first_timestamp)) * (? - 1)
@@ -1275,6 +1371,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         subscriptions = mqtt_subscription_snapshot()
         service_status = {
             **process_lifetime_payload(),
+            **retention_status_payload(),
             "mqtt_connected": broker_connected,
             "mqtt_subscriptions": subscriptions,
             **simulator_presence_snapshot(),
@@ -1337,6 +1434,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             battery_max_soc_percent = SIMULATOR_CONTROL["battery_max_soc_percent"]
         return {
             **process_lifetime_payload(now),
+            **retention_status_payload(),
             "mqtt_connected": connected,
             "mqtt_subscriptions": subscriptions,
             "ingestion_ready": mqtt_ingestion_ready(connected, subscriptions),
@@ -1506,14 +1604,20 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.send_json({"error": "Métrica no válida", "metrics": list(HISTORICAL_METRICS)}, 400)
             return
         try:
-            hours = min(24 * 30, max(1, int(query.get("hours", ["24"])[0])))
+            hours = int(query.get("hours", ["24"])[0])
         except ValueError:
             self.send_json({"error": "hours debe ser un número entero"}, 400)
             return
+        if not 1 <= hours <= 24 * 30:
+            self.send_json({"error": "hours debe estar entre 1 y 720"}, 400)
+            return
         try:
-            limit = min(5000, max(1, int(query.get("limit", ["1200"])[0])))
+            limit = int(query.get("limit", ["1200"])[0])
         except ValueError:
             self.send_json({"error": "limit debe ser un número entero"}, 400)
+            return
+        if not 1 <= limit <= 5000:
+            self.send_json({"error": "limit debe estar entre 1 y 5000"}, 400)
             return
         readings, total_count = query_readings(metric, hours, limit)
         self.send_json({
@@ -1538,9 +1642,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
         hours = 24
         if not all_history:
             try:
-                hours = min(24 * 30, max(1, int(query.get("hours", ["24"])[0])))
+                hours = int(query.get("hours", ["24"])[0])
             except ValueError:
                 self.send_json({"error": "hours debe ser un número entero"}, 400)
+                return
+            if not 1 <= hours <= 24 * 30:
+                self.send_json({"error": "hours debe estar entre 1 y 720"}, 400)
                 return
 
         period = "completo" if all_history else f"{hours}h"
@@ -1680,14 +1787,27 @@ def main() -> None:
     client.connect_async(MQTT_HOST, MQTT_PORT, keepalive=60)
     client.loop_start()
     server = ThreadingHTTPServer(("0.0.0.0", HTTP_PORT), DashboardHandler)
+    retention_stop = threading.Event()
+    retention_thread = None
+    if DATA_RETENTION_DAYS:
+        retention_thread = threading.Thread(
+            target=retention_cleanup_worker,
+            args=(retention_stop,),
+            name="reading-retention",
+            daemon=True,
+        )
     print(f"Panel disponible en http://localhost:{HTTP_PORT}", flush=True)
     signal.signal(signal.SIGTERM, handle_termination_signal)
     try:
+        if retention_thread is not None:
+            retention_thread.start()
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
-        server.shutdown()
+        retention_stop.set()
+        if retention_thread is not None and retention_thread.is_alive():
+            retention_thread.join(timeout=5)
         client.disconnect()
         client.loop_stop()
         server.server_close()
