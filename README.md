@@ -18,6 +18,8 @@ Desde la carpeta del proyecto:
 docker compose up --build
 ```
 
+Para ejecutar las comprobaciones locales, instala `requirements.txt` y ejecuta `python -m unittest discover -s tests -v`. Las pruebas crean sus bases SQLite en directorios temporales. GitHub Actions compila los módulos, ejecuta las mismas pruebas y valida Docker Compose en cada push o pull request a `main`.
+
 Abre [http://localhost:8000](http://localhost:8000) (o el puerto indicado por `HTTP_PORT`, 8000 por defecto). La primera compilación descarga la imagen de Python y la del broker. Para detener los servicios, pulsa `Ctrl+C`; para arrancarlos en segundo plano, añade `-d` y después usa `docker compose down`.
 
 Docker marca el servicio de ingesta como saludable cuando responden HTTP y SQLite. Si el broker se desconecta o el simulador deja de renovar su presencia, el estado de salud sigue indicando que el ingestor puede responder; `/healthz` informa de ambas conexiones por separado.
@@ -128,6 +130,8 @@ app.py                  Ingesta MQTT, almacenamiento SQLite y API HTTP
 simulator.py            Generador y publicador de mediciones
 config_utils.py         Validación compartida de entorno y JSON
 maintenance.py          Copias, comprobación y compactación de SQLite
+tests/test_core.py      Pruebas de validación, ingesta, energía y mantenimiento
+.github/workflows/ci.yml Compilación, pruebas y configuración Docker Compose
 web/index.html          Panel adaptable a escritorio y móvil
 mosquitto/mosquitto.conf Configuración del broker local
 docker-compose.yml      Arranque conjunto de los servicios
