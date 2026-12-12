@@ -30,6 +30,8 @@ Puedes comprobar la integridad con `python maintenance.py check`; esta operació
 
 ## Qué incluye
 
+El estado funcional, lo pendiente y las comprobaciones realizadas se resumen en [Estado del proyecto](docs/ESTADO_PROYECTO.md).
+
 - **Broker:** Mosquitto acepta conexiones MQTT locales en el puerto `1883`.
 - **Simulador:** publica producción solar, consumo doméstico y nivel de batería con el intervalo de `SIMULATOR_INTERVAL_SECONDS` (3 segundos por defecto, de 1 a 86.400). La producción usa una aproximación de la altura solar según la fecha, hora, latitud (40.4168°) y longitud (-3.7038°) configuradas, con variación gradual de nubes y sin producción bajo el horizonte; su potencia pico se configura con `SIMULATOR_SOLAR_PEAK_KW` (5.2 kW por defecto, máximo 30 kW). La zona horaria predeterminada es `Europe/Madrid`. El consumo sigue un perfil orientativo con picos de mañana y tarde que cambian entre días laborables y fines de semana, y añade una variación suave entre lecturas; `SIMULATOR_CONSUMPTION_SCALE` lo escala (1.0 por defecto, de 0.1 a 10). El porcentaje de batería se calcula a partir de la diferencia entre potencia, capacidad configurable (15 kWh por defecto, de 0,1 a 1000), eficiencias de carga/descarga (95 % por defecto) y límites configurables de carga (8–95 % por defecto). Cambiar la capacidad conserva el porcentaje actual y recalcula la energía almacenada estimada.
 - **Ingesta y API:** valida los mensajes, guarda lecturas en SQLite y expone el panel y el histórico por HTTP en el puerto definido por `HTTP_PORT` (`8000` por defecto).
@@ -129,4 +131,5 @@ maintenance.py          Copias, comprobación y compactación de SQLite
 web/index.html          Panel adaptable a escritorio y móvil
 mosquitto/mosquitto.conf Configuración del broker local
 docker-compose.yml      Arranque conjunto de los servicios
+docs/ESTADO_PROYECTO.md Estado y siguientes pasos
 ```
