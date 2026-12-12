@@ -34,5 +34,7 @@ En la última revisión, las 17 pruebas pasaron con Python 3.12, `compileall` te
 
 ## Referencias
 
-- [Guía de arranque, configuración, MQTT y API](../README.md)
+- [Guía de instalación, uso, mantenimiento, MQTT y API](../README.md)
+- [Arquitectura, flujo de datos y decisiones](ARQUITECTURA.md)
+- [Variables de configuración](CONFIGURACION.md)
 - [Estado de la rama principal](https://github.com/elkangri23/mini-central-energia)

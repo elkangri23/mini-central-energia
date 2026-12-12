@@ -1,34 +1,224 @@
 # Mini central de energía
 
-Prototipo local de telemetría energética con mediciones simuladas. El recorrido de una lectura es:
+Demostración local de telemetría energética. Genera mediciones simuladas, las recibe por MQTT, las guarda en SQLite y las presenta en un panel web.
+
+## Qué es y para qué sirve
+
+Sirve para explorar, en un solo proyecto ejecutable, el recorrido de una señal energética: generación de lecturas, publicación MQTT, validación, almacenamiento, cálculo de históricos y visualización. También permite experimentar con retrasos, duplicados, desconexiones y lecturas inválidas para observar cómo se detectan y diagnostican.
+
+**El sistema solo mide datos simulados.** No incorpora un controlador para inversores, contadores ni baterías reales, y no puede operar una instalación. Los valores solares, de consumo, batería, importación, excedente y coste son modelos demostrativos. Antes de conectarlo a equipos físicos habría que implementar y validar un adaptador para el modelo y protocolo concretos, y acordar las unidades, la seguridad y la precisión requeridas.
+
+## Alcance funcional
+
+- Simulación de producción solar según fecha y ubicación, consumo orientativo del hogar y porcentaje de batería con capacidad, eficiencias y límites configurables.
+- Ingesta MQTT con validación, deduplicación, confirmación tras persistir o descartar y reintento de mensajes cuando falla SQLite.
+- Base SQLite persistente con migraciones, retención opcional, backup online, comprobación de integridad y compactación.
+- Panel web en español con estado de servicios, lecturas en directo, energía y cobertura, tarifas orientativas, gráfico histórico y exportaciones.
+- Controles para pausar el simulador e inyectar duplicados, ciclos omitidos, marcas retrasadas y datos inválidos.
+- API HTTP local para estado, lecturas, energía, tarifas, configuración y descargas CSV.
+
+Las estimaciones de importación y excedente se obtienen del balance entre producción y consumo: no representan una medición de red ni consideran la batería. Las tarifas planas no son una factura. Consulta [Estado del proyecto](docs/ESTADO_PROYECTO.md) para el alcance validado y los pendientes de ampliación.
+
+## Arquitectura y stack
 
 ```text
-simulator.py ── MQTT/QoS 1 ──> Mosquitto ──> app.py ──> SQLite ──> panel web
+┌──────────────────┐   MQTT / QoS 1   ┌──────────────┐
+│ simulator.py     │ ────────────────> │ Mosquitto 2  │
+│ Python 3.12      │                   │ MQTT local   │
+└──────────────────┘                   └──────┬───────┘
+                                               │ energy/+
+                                               ▼
+┌──────────────────┐   HTTP / JSON    ┌──────────────┐
+│ Navegador        │ <───────────────> │ app.py       │
+│ HTML/CSS/JS      │                   │ API + MQTT   │
+└──────────────────┘                   └──────┬───────┘
+                                               │
+                                               ▼
+                                         ┌──────────┐
+                                         │ SQLite   │
+                                         │ volumen  │
+                                         └──────────┘
 ```
 
-El proyecto no se conecta ni controla una instalación eléctrica real. Las cifras sirven para explorar mensajería, persistencia, histórico y detección de interrupciones.
+| Área | Tecnología | Uso |
+| --- | --- | --- |
+| Ejecución y servicios | Docker Compose, Dockerfile y Python 3.12 | Construir y arrancar broker, ingestor y simulador |
+| Mensajería | Eclipse Mosquitto 2; Paho MQTT 2.x | Publicar lecturas y controles con MQTT |
+| API y persistencia | Servidor HTTP de la biblioteca estándar de Python; SQLite en modo WAL | Servir el panel/API y guardar lecturas, tarifas y configuración |
+| Interfaz | HTML, CSS y JavaScript nativos; gráfico en Canvas | Panel adaptable sin framework de frontend |
+| Pruebas y automatización | `unittest`, `compileall`, GitHub Actions | Verificar validaciones, persistencia, cálculos, simulador, mantenimiento y Compose |
 
-## Arranque rápido
+La descripción de módulos, mensajes y rutas está en [Arquitectura, datos y decisiones](docs/ARQUITECTURA.md). Los comandos de la API están desarrollados en [API local](#api-local).
 
-Requisitos: Docker Desktop y Docker Compose.
+## Decisiones principales
 
-Desde la carpeta del proyecto:
+- **Local primero:** los puertos HTTP y MQTT se publican en `127.0.0.1`; el broker permite acceso anónimo para simplificar la maqueta. No expongas esos puertos a una red sin añadir autenticación, TLS y ACL.
+- **Simulación aislada del ingestor:** el productor publica por MQTT como lo haría un emisor externo, así se puede probar el contrato y fallos de comunicación sin hardware.
+- **SQLite sin servicio externo:** facilita ejecutar y transportar el prototipo. WAL permite lecturas mientras se ingieren medidas; los datos viven en volúmenes Docker.
+- **Confirmar MQTT después de guardar:** evita confirmar lecturas que no se han persistido. `event_id` hace idempotentes los reintentos.
+- **Guardar capacidad junto con cada lectura de batería:** las lecturas futuras conservan la capacidad aplicada en ese momento; los registros históricos previos usan una estimación con la capacidad actual, identificada en API y exportaciones.
+- **Informar de cobertura y huecos:** los cálculos energéticos integran potencia con trapecios y omiten huecos superiores a `MAX_ENERGY_GAP_SECONDS`; no se extrapola silenciosamente una ventana sin datos.
+- **Historial de tarifas efectivo por fecha:** los costes históricos usan la tarifa que estaba vigente en cada intervalo y siguen siendo orientativos.
+- **Nada controla equipos:** las medidas y controles están acotados al simulador. La integración física se deja para una especificación aparte.
+
+## Índice
+
+- [Instalar, arrancar y detener](#instalar-arrancar-y-detener)
+- [Comprobar el funcionamiento](#comprobar-el-funcionamiento)
+- [Usar el panel](#usar-el-panel)
+- [Configurar y simular anomalías](#configurar-y-simular-anomalías-e-interrupciones)
+- [Backups, restauración y mantenimiento](#backups-restauración-y-mantenimiento)
+- [Variables de configuración](docs/CONFIGURACION.md)
+- [Arquitectura y decisiones](docs/ARQUITECTURA.md)
+- [Mensajes MQTT](#mensajes-mqtt)
+- [API local](#api-local)
+- [Solución de problemas](#solución-de-problemas)
+- [Estructura](#estructura)
+
+## Instalar, arrancar y detener
+
+### Requisitos
+
+- Docker Desktop o Docker Engine con Docker Compose v2.
+- Git para clonar el repositorio.
+- Para ejecutar la suite fuera de Docker: Python 3.12 y `pip`.
+
+No hace falta instalar Mosquitto aparte: Compose descarga y ejecuta la imagen del broker.
+
+### Instalación
 
 ```sh
-docker compose up --build
+git clone https://github.com/elkangri23/mini-central-energia.git
+cd mini-central-energia
 ```
 
-Para ejecutar las comprobaciones locales, instala `requirements.txt` y ejecuta `python -m unittest discover -s tests -v`. Las pruebas crean sus bases SQLite en directorios temporales. GitHub Actions compila los módulos, ejecuta las mismas pruebas y valida Docker Compose en cada push o pull request a `main`.
+El proyecto arranca con valores predeterminados sin un archivo `.env`. Para personalizarlos, copia `.env.example` a `.env` (en PowerShell: `Copy-Item .env.example .env`) y edita el archivo. `.env` es configuración local; no añadas secretos ni datos reales al repositorio.
 
-Abre [http://localhost:8000](http://localhost:8000) (o el puerto indicado por `HTTP_PORT`, 8000 por defecto). La primera compilación descarga la imagen de Python y la del broker. Para detener los servicios, pulsa `Ctrl+C`; para arrancarlos en segundo plano, añade `-d` y después usa `docker compose down`.
+### Arranque
+
+```sh
+docker compose up --build -d
+docker compose ps
+```
+
+Abre [http://localhost:8000](http://localhost:8000). Si cambias `HTTP_PORT`, usa el puerto configurado. Espera a que ingestor indique `healthy` en `docker compose ps`. Para ver los logs:
+
+```sh
+docker compose logs -f broker ingestor simulator
+```
+
+Para salir de los logs sin detener los servicios, pulsa `Ctrl+C`. Para detener los contenedores conservando sus volúmenes de datos:
+
+```sh
+docker compose down
+```
+
+**Borrar datos:** `docker compose down -v` elimina también las lecturas SQLite, las tarifas/configuración y el estado del simulador. Úsalo solo si quieres reiniciar la demostración desde cero.
 
 Docker marca el servicio de ingesta como saludable cuando responden HTTP y SQLite. Si el broker se desconecta o el simulador deja de renovar su presencia, el estado de salud sigue indicando que el ingestor puede responder; `/healthz` informa de ambas conexiones por separado.
 
-El historial y la configuración de los experimentos se conservan en el volumen `energy-data`; por defecto no se eliminan lecturas antiguas. `DATA_RETENTION_DAYS` permite activar una retención opcional; el nivel de batería simulado se guarda en `simulator-data`, incluso al recrear los contenedores. Si todavía no hay un estado guardado o no se puede leer, `SIMULATOR_INITIAL_BATTERY_PERCENT` define la carga inicial (64 % por defecto, de 0 a 100). Los contenedores del ingestor y el simulador usan una raíz de solo lectura y escriben en esos volúmenes y en `/tmp`. Docker conserva como máximo tres archivos de log de 10 MB por servicio. Para borrar todos los datos locales de la maqueta, ejecuta `docker compose down -v`.
+## Comprobar el funcionamiento
+
+1. Confirma que `docker compose ps` muestra los tres servicios en ejecución y `ingestor` como `healthy`.
+2. Abre el panel. Debe indicar que el broker está conectado y que la ingesta está lista; después de unos segundos aparecerán producción, consumo y nivel de batería.
+3. Comprueba el estado y los datos desde una terminal:
+
+   ```sh
+   curl -fsS http://localhost:8000/healthz
+   curl -fsS "http://localhost:8000/api/status"
+   curl -fsS "http://localhost:8000/api/readings?metric=production&hours=1&limit=5"
+   ```
+
+   En PowerShell puedes usar `Invoke-RestMethod` con las mismas URL, por ejemplo `Invoke-RestMethod http://localhost:8000/healthz`. `healthz.status` y `healthz.database` deben ser `ok`; una vez conectado Mosquitto, `ingestion_ready` debe pasar a `true`. En `/api/status`, las fuentes se identifican en `sources` y el número de lecturas recientes en `ingestion`.
+4. Ejecuta las pruebas automatizadas (ver [Pruebas](#pruebas)). Las pruebas usan directorios temporales y no modifican el volumen local.
+
+### Pruebas
+
+Con Python 3.12 desde la raíz del proyecto. Se recomienda un entorno virtual. En Linux/macOS:
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+```
+
+En PowerShell:
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+```
+
+Después, en cualquiera de los dos sistemas:
+
+```sh
+python -m pip install -r requirements.txt
+python -m compileall -q app.py simulator.py config_utils.py maintenance.py tests
+python -m unittest discover -s tests -v
+docker compose config --quiet
+```
+
+La suite incluye 17 casos para validación de configuración y JSON, migración de SQLite, ingesta y deduplicación, histórico, muestreo, cálculos energéticos, retención, simulación y backups. GitHub Actions ejecuta estas comprobaciones en push y pull request a `main`.
+
+### Usar el panel
+
+- **Vista general:** las tarjetas muestran la última producción, consumo y batería, con la hora de actualización. El balance es producción menos consumo. Los estados de conexión distinguen el servicio HTTP/SQLite, el broker, el simulador y las fuentes de datos.
+- **Energía y cobertura:** la energía de las últimas 24 horas y el desglose diario son estimaciones integradas a partir de las potencias recibidas. Cobertura indica cuánto tiempo de la ventana cuenta con datos utilizables; los huecos grandes quedan excluidos.
+- **Tarifas:** cambia el precio plano de compra y el crédito por excedentes y pulsa **Guardar tarifas**. Los cambios se guardan en SQLite con su fecha efectiva. **Restablecer valores iniciales** recupera los valores del entorno.
+- **Experimentos del simulador:** edita los controles y pulsa **Aplicar configuración**. La aplicación guarda la configuración y la publica por MQTT; el estado del simulador confirma si aceptó el mensaje.
+- **Histórico:** elige magnitud y periodo, navega por los puntos con ratón, toque o teclas de flecha; usa CSV para descargar datos y PNG para guardar el gráfico. La URL conserva métrica y periodo y **Copiar vista** copia un enlace a la selección actual.
+
+Las demás capacidades del panel y las fórmulas energéticas están descritas en [Qué incluye](#qué-incluye), [Simular anomalías e interrupciones](#simular-anomalías-e-interrupciones) y [Mensajes MQTT](#mensajes-mqtt).
+
+## Backups, restauración y mantenimiento
+
+### Persistencia y retención
+
+El historial y la configuración de los experimentos se conservan en el volumen `energy-data`; por defecto no se eliminan lecturas antiguas. `DATA_RETENTION_DAYS` permite activar una retención opcional. El nivel de batería simulado se guarda en `simulator-data`, incluso al recrear los contenedores. Si todavía no hay un estado guardado o no se puede leer, `SIMULATOR_INITIAL_BATTERY_PERCENT` define la carga inicial (64 % por defecto, de 0 a 100). Los contenedores del ingestor y el simulador usan raíz de solo lectura y escriben en sus volúmenes y en `/tmp`. Docker conserva como máximo tres archivos de log de 10 MB por servicio.
 
 `DATA_RETENTION_DAYS` admite `0` (desactivada, valor predeterminado) o un entero de `1` a `36500`. Al activarla, la limpieza se ejecuta al arrancar y cada hora en lotes, con una pausa breve entre los lotes completos para ceder las escrituras SQLite a la ingesta MQTT. Conserva además `MAX_ENERGY_GAP_SECONDS` de margen para que la interpolación energética pueda consultar lecturas anteriores al inicio de su ventana. La retención elimina filas antiguas de SQLite, pero no reduce automáticamente el tamaño del archivo: las páginas liberadas se reutilizan.
 
-Puedes comprobar la integridad con `python maintenance.py check`; esta operación solo lee la base y puede tardar según su tamaño. Para revisar una copia concreta, indica su ruta: `python maintenance.py check backups/energy-backup.sqlite`. En Docker, `docker compose run --rm --no-deps ingestor python maintenance.py check` revisa la base activa; para una copia montada en la carpeta local, usa `docker compose run --rm --no-deps -v .:/backup ingestor python maintenance.py check /backup/energy-backup.sqlite`. Para crear una copia completa que incluya lecturas, tarifas y configuración, usa `python maintenance.py backup backups/energy-2026-12-12.sqlite`; el destino debe ser nuevo y no se sobrescribe. En Docker, desde la raíz del proyecto, monta una carpeta local de destino con `docker compose run --rm --no-deps -v .:/backup ingestor python maintenance.py backup /backup/energy-backup.sqlite`. La copia online puede ejecutarse mientras el ingestor escribe. Para recuperar espacio en disco, detén primero el ingestor y ejecuta `python maintenance.py vacuum` desde el proyecto. Con Docker, usa `docker compose stop ingestor`, después `docker compose run --rm --no-deps ingestor python maintenance.py vacuum` y finalmente `docker compose start ingestor`. La compactación requiere que no haya otros procesos escribiendo en la base y muestra el tamaño total de los archivos principal y WAL antes y después.
+### Copia y comprobación
+
+La operación `backup` usa la API de backup online de SQLite y no detiene la ingesta. El destino debe ser un archivo nuevo; nunca se sobrescribe.
+
+```sh
+mkdir -p backups
+docker compose run --rm --no-deps -v .:/backup ingestor python maintenance.py backup /backup/energy-backup.sqlite
+docker compose run --rm --no-deps -v .:/backup ingestor python maintenance.py check /backup/energy-backup.sqlite
+```
+
+En PowerShell crea la carpeta con `New-Item -ItemType Directory -Force backups` y ejecuta los dos comandos Docker del bloque. Elige un nombre de backup nuevo cada vez, porque `maintenance.py backup` se niega a sobrescribir un destino existente. `backups/`, `*.sqlite` y `*.sqlite3` están excluidos de Git. Guarda una copia adicional en otro dispositivo o ubicación: el directorio del proyecto no protege frente a pérdida del disco.
+
+### Restaurar una copia en Docker
+
+La restauración reemplaza el histórico activo; detén primero los escritores. Conserva una copia de respaldo reciente y no continúes si la comprobación de integridad falla.
+
+```sh
+docker compose stop ingestor simulator
+docker compose run --rm --no-deps -v .:/backup ingestor python maintenance.py check /backup/energy-backup.sqlite
+```
+
+Si la comprobación devuelve `SQLite íntegra`, copia los datos a un archivo temporal en el volumen, vuelve a comprobarlo, conserva la base anterior y hace el cambio con renombrados en el mismo volumen:
+
+```sh
+docker compose run --rm --no-deps -v .:/backup ingestor python -c "import os, shutil, sqlite3; source='/backup/energy-backup.sqlite'; target='/data/energy.db'; temporary=target+'.restore'; previous=target+'.pre-restore'; assert os.path.isfile(source) and os.path.isfile(target); assert not os.path.exists(previous), 'Ya existe energy.db.pre-restore'; shutil.copy2(source, temporary); db=sqlite3.connect(temporary); result=db.execute('PRAGMA integrity_check').fetchone()[0]; db.close(); assert result == 'ok', result; [os.remove(target+suffix) for suffix in ('-wal','-shm','-journal') if os.path.exists(target+suffix)]; os.replace(target, previous); os.replace(temporary, target)"
+docker compose run --rm --no-deps ingestor python maintenance.py check
+docker compose start ingestor simulator
+```
+
+La base anterior queda en el volumen como `/data/energy.db.pre-restore` por si hay que volver atrás. Si la comprobación final falla, no arranques el ingestor: recupera esa base anterior con los servicios detenidos y vuelve a comprobarla. Cuando confirmes que la aplicación lee la restaurada, elimina el archivo anterior solo si ya no lo necesitas.
+
+### Compactar la base
+
+`vacuum` requiere que el ingestor esté detenido y que ningún otro proceso escriba en SQLite. Muestra los tamaños de base y WAL antes y después:
+
+```sh
+docker compose stop ingestor
+docker compose run --rm --no-deps ingestor python maintenance.py vacuum
+docker compose start ingestor
+```
+
+Para borrar todos los datos locales (lecturas, tarifas, configuración y estado del simulador), ejecuta `docker compose down -v`. Esta operación no se puede deshacer.
 
 ## Qué incluye
 
@@ -123,6 +313,21 @@ Las rutas de API rechazan con `400` los parámetros de consulta desconocidos o r
 - `GET /api/readings?metric=production&hours=24`: histórico ordenado por fecha. `metric` admite `production`, `consumption`, `battery`, `battery_energy`, `balance`, `grid_import` y `grid_export`; `hours` va de 1 a 720 y `limit` admite de 1 a 5.000 lecturas (1.200 por defecto). Los parámetros desconocidos, repetidos, vacíos, no enteros o fuera de rango responden `400`. `total_count` informa cuántas lecturas hay en el periodo y `sampled` indica si la respuesta se redujo. `limit=1` devuelve el punto más reciente; con límites de 2 o 3 reparte las muestras a lo largo del tiempo; para límites mayores conserva los extremos y los mínimos y máximos de bloques temporales. Las métricas derivadas de red emparejan producción y consumo con la misma marca temporal y separan los valores positivos y negativos del balance; no modelan la batería. `battery_energy` convierte el porcentaje usando la capacidad almacenada en cada nueva lectura; las filas históricas anteriores a esta versión usan la capacidad configurada actualmente. Para esta métrica, `capacity_fallback_count` informa cuántas lecturas del periodo usan ese valor estimado y cada lectura incluye `capacity_fallback` y `capacity_kwh` para identificar si fue estimada y cuánta capacidad se aplicó.
 - `GET /api/export.csv?metric=production&hours=24`: descarga las lecturas del periodo en CSV UTF-8, separado por punto y coma y con fechas UTC. `hours` va de 1 a 720; los parámetros desconocidos, repetidos, vacíos, no enteros o fuera de rango responden `400`. Usa `all=1` para exportar todo el histórico de la métrica. Para `battery_energy`, el CSV incluye la capacidad aplicada y si estaba registrada o se estimó con la configuración actual. El servidor transmite el archivo en bloques para no cargar el periodo entero en memoria.
 
+## Solución de problemas
+
+| Síntoma | Qué comprobar |
+| --- | --- |
+| No abre el panel | Confirma que `ingestor` está `healthy` en `docker compose ps`, prueba `http://localhost:8000/healthz` y revisa `docker compose logs ingestor`. Si usas otro `HTTP_PORT`, abre ese puerto. |
+| El puerto 8000 ya está ocupado | Cambia `HTTP_PORT` en `.env` y recrea el servicio con `docker compose up -d --force-recreate ingestor`. |
+| El puerto MQTT 1883 ya está ocupado | Detén el broker que use ese puerto o cambia el puerto de host en `docker-compose.yml`; el puerto interno del servicio sigue siendo 1883. |
+| El panel abre pero faltan lecturas | Consulta `/healthz`: revisa `mqtt_connected`, `mqtt_subscriptions`, `simulator_connected` e `ingestion_ready`; después revisa `docker compose logs broker ingestor simulator`. Espera al menos un ciclo de publicación. |
+| El simulador aparece desconectado | Mira los logs del simulador y del broker. La presencia caduca si no se renueva en `SIMULATOR_PRESENCE_TIMEOUT_SECONDS`; al detener el simulador, el panel debe señalar la interrupción. |
+| El servicio no arranca tras editar `.env` | Lee el log del servicio: las variables numéricas y la zona horaria se validan y no se recortan silenciosamente. Corrige el formato/rango y vuelve a recrear el servicio. |
+| Quiero reiniciar solo un servicio | Usa `docker compose restart ingestor`, `docker compose restart simulator` o `docker compose restart broker`. Esto conserva volúmenes. |
+| No se conservan ajustes o datos | `docker compose down` conserva volúmenes; revisa que no usaras `docker compose down -v`, que los elimina. |
+
+Para observar deliberadamente una desconexión de emisor o broker, sigue la guía de [simulación de anomalías](#simular-anomalías-e-interrupciones). No uses el panel como protección ni como sustituto de la lectura de un equipo real.
+
 ## Estructura
 
 ```text
@@ -136,4 +341,6 @@ web/index.html          Panel adaptable a escritorio y móvil
 mosquitto/mosquitto.conf Configuración del broker local
 docker-compose.yml      Arranque conjunto de los servicios
 docs/ESTADO_PROYECTO.md Estado y siguientes pasos
+docs/ARQUITECTURA.md  Componentes, flujo de datos y decisiones
+docs/CONFIGURACION.md Variables de entorno, valores y límites
 ```
