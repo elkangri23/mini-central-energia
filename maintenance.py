@@ -6,6 +6,7 @@ import argparse
 import os
 import sqlite3
 import sys
+import tempfile
 from contextlib import closing
 from pathlib import Path
 
@@ -18,6 +19,16 @@ def file_size(path: Path) -> int:
         return path.stat().st_size
     except FileNotFoundError:
         return 0
+
+
+def sync_directory(path: Path) -> None:
+    if os.name != "posix":
+        return
+    directory_fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(directory_fd)
+    finally:
+        os.close(directory_fd)
 
 
 def check_database(path: Path) -> int:
@@ -46,7 +57,12 @@ def backup_database(source_path: Path, destination_path: Path) -> int:
     if destination_path.exists() or any(sidecar.exists() for sidecar in sidecars):
         raise FileExistsError(f"El destino o uno de sus archivos auxiliares ya existe: {destination_path}")
 
-    created_destination = False
+    temp_fd, temp_name = tempfile.mkstemp(
+        prefix=".sqlite-backup-", suffix=".partial", dir=destination_path.parent
+    )
+    os.close(temp_fd)
+    temporary_path = Path(temp_name)
+    temporary_sidecars = [Path(f"{temporary_path}{suffix}") for suffix in ("-wal", "-shm", "-journal")]
     last_progress = -10
 
     def report_progress(_status: int, remaining: int, total: int) -> None:
@@ -57,17 +73,25 @@ def backup_database(source_path: Path, destination_path: Path) -> int:
             last_progress = percent
 
     try:
-        with destination_path.open("xb"):
-            pass
-        created_destination = True
         with closing(sqlite3.connect(source_path, timeout=30)) as source:
-            with closing(sqlite3.connect(destination_path, timeout=30)) as target:
+            with closing(sqlite3.connect(temporary_path, timeout=30)) as target:
                 source.backup(target, pages=1000, progress=report_progress, sleep=0.25)
+        if os.name == "nt":
+            os.rename(temporary_path, destination_path)
+        else:
+            os.link(temporary_path, destination_path)
+        try:
+            sync_directory(destination_path.parent)
+        except OSError as error:
+            print(f"Mantenimiento SQLite: no se pudo sincronizar la carpeta del backup ({error})", file=sys.stderr)
     except BaseException:
-        if created_destination:
-            for path in [destination_path, *sidecars]:
-                path.unlink(missing_ok=True)
+        for path in [temporary_path, *temporary_sidecars]:
+            path.unlink(missing_ok=True)
         raise
+    try:
+        temporary_path.unlink(missing_ok=True)
+    except OSError as error:
+        print(f"Mantenimiento SQLite: no se pudo quitar el temporal {temporary_path} ({error})", file=sys.stderr)
 
     print("Copia SQLite: 100%", flush=True)
     print(f"Copia SQLite guardada en {destination_path} ({file_size(destination_path) / 1_048_576:.1f} MiB)")

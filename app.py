@@ -129,6 +129,7 @@ SIMULATOR_CONTROL = {
     "battery_min_soc_percent": BATTERY_MIN_SOC_PERCENT,
     "battery_max_soc_percent": BATTERY_MAX_SOC_PERCENT,
     "duplicate_every": bounded_env_int("SIMULATOR_DUPLICATE_EVERY", "0", 0, 10000),
+    "drop_every": bounded_env_int("SIMULATOR_DROP_EVERY", "0", 0, 10000),
     "delay_every": bounded_env_int("SIMULATOR_DELAY_EVERY", "0", 0, 10000),
     "delay_seconds": bounded_env_float("SIMULATOR_DELAY_SECONDS", "8", 0, 300),
     "invalid_every": bounded_env_int("SIMULATOR_INVALID_EVERY", "0", 0, 10000),
@@ -281,9 +282,15 @@ def initialize_database() -> None:
                 unit TEXT NOT NULL,
                 source TEXT NOT NULL,
                 timestamp TEXT NOT NULL,
-                received_at TEXT NOT NULL
+                received_at TEXT NOT NULL,
+                battery_capacity_kwh REAL
             )"""
         )
+        reading_columns = {
+            row["name"] for row in connection.execute("PRAGMA table_info(readings)")
+        }
+        if "battery_capacity_kwh" not in reading_columns:
+            connection.execute("ALTER TABLE readings ADD COLUMN battery_capacity_kwh REAL")
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_readings_metric_time ON readings(metric, timestamp)"
         )
@@ -542,6 +549,7 @@ def store_message(topic: str, raw_payload: bytes) -> tuple[bool, float]:
     value = payload.get("value")
     unit = payload.get("unit")
     source = payload.get("source")
+    battery_capacity_kwh = None
     if not isinstance(event_id, str) or not event_id or len(event_id) > 100:
         raise ValueError("event_id no válido")
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
@@ -551,6 +559,16 @@ def store_message(topic: str, raw_payload: bytes) -> tuple[bool, float]:
         raise ValueError(f"value fuera del rango {definition['min']}–{definition['max']} {definition['unit']}")
     if unit != METRICS[metric]["unit"]:
         raise ValueError("la unidad no coincide con la magnitud")
+    if metric == "battery":
+        capacity = payload.get("battery_capacity_kwh", current_battery_capacity_kwh())
+        if isinstance(capacity, bool) or not isinstance(capacity, (int, float)):
+            raise ValueError("battery_capacity_kwh debe ser un número entre 0,1 y 1000 kWh")
+        try:
+            battery_capacity_kwh = float(capacity)
+        except OverflowError as error:
+            raise ValueError("battery_capacity_kwh debe ser un número entre 0,1 y 1000 kWh") from error
+        if not math.isfinite(battery_capacity_kwh) or not 0.1 <= battery_capacity_kwh <= 1000:
+            raise ValueError("battery_capacity_kwh debe ser un número entre 0,1 y 1000 kWh")
     if not isinstance(source, str) or not source or len(source) > 80:
         raise ValueError("source no válido")
     timestamp = normalize_timestamp(payload.get("timestamp"))
@@ -564,9 +582,9 @@ def store_message(topic: str, raw_payload: bytes) -> tuple[bool, float]:
     with database_connection() as connection:
         cursor = connection.execute(
             """INSERT OR IGNORE INTO readings
-               (event_id, metric, value, unit, source, timestamp, received_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?)""",
-            (event_id, metric, float(value), unit, source, timestamp, received_at),
+               (event_id, metric, value, unit, source, timestamp, received_at, battery_capacity_kwh)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (event_id, metric, float(value), unit, source, timestamp, received_at, battery_capacity_kwh),
         )
     return cursor.rowcount == 1, delay_seconds
 
@@ -705,7 +723,7 @@ def mqtt_on_message(client, userdata, message) -> None:
         acknowledge_message(client, message)
 
 
-def query_readings(metric: str, hours: int, limit: int) -> tuple[list[dict], int]:
+def query_readings(metric: str, hours: int, limit: int) -> tuple[list[dict], int, int]:
     # All stored timestamps are canonical UTC strings, so the ISO comparison sorts correctly.
     cutoff = datetime.fromtimestamp(datetime.now(timezone.utc).timestamp() - hours * 3600, timezone.utc)
     cutoff_iso = cutoff.isoformat(timespec="milliseconds").replace("+00:00", "Z")
@@ -717,7 +735,8 @@ def query_readings(metric: str, hours: int, limit: int) -> tuple[list[dict], int
         }[metric]
         raw_query = f"""SELECT '{metric}:' || p.timestamp AS event_id, '{metric}' AS metric,
                             {value_expression} AS value, 'kW' AS unit, 'derived' AS source,
-                            p.timestamp AS timestamp
+                            p.timestamp AS timestamp, 0 AS capacity_fallback,
+                            0 AS capacity_fallback_count, NULL AS capacity_kwh
                      FROM (
                        SELECT timestamp, AVG(value) AS value FROM readings
                        WHERE metric = 'production' AND timestamp >= ? GROUP BY timestamp
@@ -728,14 +747,23 @@ def query_readings(metric: str, hours: int, limit: int) -> tuple[list[dict], int
                      ) AS c ON c.timestamp = p.timestamp"""
         raw_params = (cutoff_iso, cutoff_iso)
     elif metric == "battery_energy":
-        raw_query = """SELECT event_id, 'battery_energy' AS metric, value * ? AS value,
-                            'kWh' AS unit, source, timestamp
+        raw_query = """SELECT event_id, 'battery_energy' AS metric,
+                            value * COALESCE(battery_capacity_kwh, ?) / 100 AS value,
+                            'kWh' AS unit, source, timestamp,
+                            battery_capacity_kwh IS NULL AS capacity_fallback,
+                            COALESCE(battery_capacity_kwh, ?) AS capacity_kwh,
+                            (SELECT COUNT(*) FROM readings AS legacy
+                             WHERE legacy.metric = 'battery' AND legacy.battery_capacity_kwh IS NULL
+                               AND legacy.timestamp >= ?) AS capacity_fallback_count
                      FROM readings WHERE metric = 'battery' AND timestamp >= ?"""
-        raw_params = (current_battery_capacity_kwh() / 100, cutoff_iso)
+        capacity_kwh = current_battery_capacity_kwh()
+        raw_params = (capacity_kwh, capacity_kwh, cutoff_iso, cutoff_iso)
     else:
-        raw_query = """SELECT event_id, metric, value, unit, source, timestamp
+        raw_query = """SELECT event_id, metric, value, unit, source, timestamp,
+                            0 AS capacity_fallback, 0 AS capacity_fallback_count, NULL AS capacity_kwh
                      FROM readings WHERE metric = ? AND timestamp >= ?"""
         raw_params = (metric, cutoff_iso)
+    capacity_fallback_count = 0
     with database_connection() as connection:
         if limit <= 1:
             rows = connection.execute(
@@ -749,11 +777,13 @@ def query_readings(metric: str, hours: int, limit: int) -> tuple[list[dict], int
             rows = connection.execute(
                 f"""WITH raw AS ({raw_query}), numbered AS (
                      SELECT event_id, metric, value, unit, source, timestamp,
+                            capacity_fallback, capacity_fallback_count, capacity_kwh,
                             ROW_NUMBER() OVER (ORDER BY timestamp ASC, event_id ASC) AS sequence,
                             COUNT(*) OVER () AS total
                      FROM raw
                    )
-                   SELECT event_id, metric, value, unit, source, timestamp, total FROM numbered
+                   SELECT event_id, metric, value, unit, source, timestamp,
+                          capacity_fallback, capacity_fallback_count, capacity_kwh, total FROM numbered
                    WHERE total <= ? OR sequence = 1 OR sequence = total
                    ORDER BY timestamp ASC, event_id ASC""",
                 (*raw_params, limit),
@@ -762,13 +792,15 @@ def query_readings(metric: str, hours: int, limit: int) -> tuple[list[dict], int
             rows = connection.execute(
                 f"""WITH raw AS ({raw_query}), numbered AS (
                      SELECT event_id, metric, value, unit, source, timestamp,
+                            capacity_fallback, capacity_fallback_count, capacity_kwh,
                             ROW_NUMBER() OVER (ORDER BY timestamp ASC, event_id ASC) AS sequence,
                             COUNT(*) OVER () AS total,
                             MIN(timestamp) OVER () AS first_timestamp,
                             MAX(timestamp) OVER () AS last_timestamp
                      FROM raw
                    ), bucketed AS (
-                     SELECT event_id, metric, value, unit, source, timestamp, sequence, total,
+                     SELECT event_id, metric, value, unit, source, timestamp,
+                            capacity_fallback, capacity_fallback_count, capacity_kwh, sequence, total,
                             ROW_NUMBER() OVER (
                               PARTITION BY CASE
                                 WHEN total <= ? THEN sequence
@@ -783,7 +815,8 @@ def query_readings(metric: str, hours: int, limit: int) -> tuple[list[dict], int
                             ) AS bucket_position
                      FROM numbered
                    )
-                   SELECT event_id, metric, value, unit, source, timestamp, total FROM bucketed
+                   SELECT event_id, metric, value, unit, source, timestamp,
+                          capacity_fallback, capacity_fallback_count, capacity_kwh, total FROM bucketed
                    WHERE bucket_position = 1
                    ORDER BY timestamp ASC, event_id ASC""",
                 (*raw_params, limit, limit, limit),
@@ -793,13 +826,15 @@ def query_readings(metric: str, hours: int, limit: int) -> tuple[list[dict], int
             rows = connection.execute(
                 f"""WITH raw AS ({raw_query}), numbered AS (
                      SELECT event_id, metric, value, unit, source, timestamp,
+                            capacity_fallback, capacity_fallback_count, capacity_kwh,
                             ROW_NUMBER() OVER (ORDER BY timestamp ASC, event_id ASC) AS sequence,
                             COUNT(*) OVER () AS total,
                             MIN(timestamp) OVER () AS first_timestamp,
                             MAX(timestamp) OVER () AS last_timestamp
                      FROM raw
                    ), grouped AS (
-                     SELECT event_id, metric, value, unit, source, timestamp, sequence, total,
+                     SELECT event_id, metric, value, unit, source, timestamp,
+                            capacity_fallback, capacity_fallback_count, capacity_kwh, sequence, total,
                             CASE
                               WHEN total <= ? THEN sequence
                               WHEN julianday(first_timestamp) = julianday(last_timestamp)
@@ -811,12 +846,14 @@ def query_readings(metric: str, hours: int, limit: int) -> tuple[list[dict], int
                             END AS bucket
                      FROM numbered
                    ), ranked AS (
-                     SELECT event_id, metric, value, unit, source, timestamp, sequence, total,
+                     SELECT event_id, metric, value, unit, source, timestamp,
+                            capacity_fallback, capacity_fallback_count, capacity_kwh, sequence, total,
                             ROW_NUMBER() OVER (PARTITION BY bucket ORDER BY value ASC, sequence ASC) AS minimum_position,
                             ROW_NUMBER() OVER (PARTITION BY bucket ORDER BY value DESC, sequence ASC) AS maximum_position
                      FROM grouped
                    )
-                   SELECT event_id, metric, value, unit, source, timestamp, total FROM ranked
+                   SELECT event_id, metric, value, unit, source, timestamp,
+                          capacity_fallback, capacity_fallback_count, capacity_kwh, total FROM ranked
                    WHERE total <= ? OR sequence = 1 OR sequence = total
                       OR minimum_position = 1 OR maximum_position = 1
                    ORDER BY timestamp ASC, event_id ASC""",
@@ -827,8 +864,15 @@ def query_readings(metric: str, hours: int, limit: int) -> tuple[list[dict], int
     for row in rows:
         reading = dict(row)
         total_count = int(reading.pop("total", 0))
+        capacity_fallback_count = int(reading.pop("capacity_fallback_count", 0))
+        if metric == "battery_energy":
+            reading["capacity_fallback"] = bool(reading["capacity_fallback"])
+            reading["capacity_kwh"] = float(reading["capacity_kwh"])
+        else:
+            reading.pop("capacity_fallback", None)
+            reading.pop("capacity_kwh", None)
         readings.append(reading)
-    return readings, total_count
+    return readings, total_count, capacity_fallback_count
 
 
 def split_balance_energy(start_kw: float, end_kw: float, duration_seconds: float) -> tuple[float, float]:
@@ -1330,7 +1374,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         allowed = {
             "paused", "battery_capacity_kwh", "battery_charge_efficiency", "battery_discharge_efficiency",
             "battery_min_soc_percent", "battery_max_soc_percent",
-            "duplicate_every", "delay_every", "delay_seconds", "invalid_every", "invalid_kind",
+            "duplicate_every", "drop_every", "delay_every", "delay_seconds", "invalid_every", "invalid_kind",
             "solar_peak_kw", "consumption_scale", "latitude", "longitude",
         }
         unknown = set(payload) - allowed
@@ -1339,7 +1383,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if not payload:
             raise ValueError("Indica al menos un parámetro")
         validated = {}
-        for key in ("duplicate_every", "delay_every", "invalid_every"):
+        for key in ("duplicate_every", "drop_every", "delay_every", "invalid_every"):
             if key in payload:
                 value = payload[key]
                 if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 10000:
@@ -1658,15 +1702,18 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if not 1 <= limit <= 5000:
             self.send_json({"error": "limit debe estar entre 1 y 5000"}, 400)
             return
-        readings, total_count = query_readings(metric, hours, limit)
-        self.send_json({
+        readings, total_count, capacity_fallback_count = query_readings(metric, hours, limit)
+        response = {
             "metric": metric,
             "hours": hours,
             "limit": limit,
             "total_count": total_count,
             "sampled": total_count > len(readings),
             "readings": readings,
-        })
+        }
+        if metric == "battery_energy":
+            response["capacity_fallback_count"] = capacity_fallback_count
+        self.send_json(response)
 
     def export_csv(self, query: dict) -> None:
         if not self.validate_scalar_query(query, {"metric", "hours", "all"}):
@@ -1725,7 +1772,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
         try:
             output = io.StringIO(newline="")
             writer = csv.writer(output, delimiter=";", lineterminator="\r\n")
-            writer.writerow(["Identificador", "Magnitud", "Valor", "Unidad", "Origen", "Fecha y hora (UTC)"])
+            header = ["Identificador", "Magnitud", "Valor", "Unidad", "Origen", "Fecha y hora (UTC)"]
+            if metric == "battery_energy":
+                header.extend(["Capacidad usada (kWh)", "Procedencia de capacidad"])
+            writer.writerow(header)
             if metric in ("balance", "grid_import", "grid_export"):
                 value_expression = {
                     "balance": "p.value - c.value",
@@ -1750,12 +1800,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
             elif metric == "battery_energy":
                 time_filter = "" if all_history else " AND timestamp >= ?"
                 capacity_kwh = current_battery_capacity_kwh()
-                params = (capacity_kwh / 100,) if all_history else (capacity_kwh / 100, cutoff_iso)
+                params = (capacity_kwh,) if all_history else (capacity_kwh, cutoff_iso)
                 cursor = connection.execute(
-                    f"""SELECT event_id, value * ? AS value, 'kWh' AS unit, source, timestamp
+                    f"""SELECT event_id, value * COALESCE(battery_capacity_kwh, ?) / 100 AS value,
+                               'kWh' AS unit, source, timestamp,
+                               COALESCE(battery_capacity_kwh, ?) AS capacity_kwh,
+                               CASE WHEN battery_capacity_kwh IS NULL
+                                    THEN 'configuración actual (estimada)' ELSE 'registrada' END AS capacity_source
                         FROM readings WHERE metric = 'battery'{time_filter}
                         ORDER BY timestamp ASC, event_id ASC""",
-                    params,
+                    (capacity_kwh, *params),
                 )
             else:
                 if all_history:
@@ -1775,14 +1829,20 @@ class DashboardHandler(BaseHTTPRequestHandler):
             output.truncate(0)
             while rows := cursor.fetchmany(500):
                 for reading in rows:
-                    writer.writerow([
+                    row = [
                         self.csv_safe_text(reading["event_id"]),
                         HISTORICAL_METRICS[metric]["label"],
                         str(reading["value"]).replace(".", ","),
                         reading["unit"],
                         self.csv_safe_text(reading["source"]),
                         reading["timestamp"],
-                    ])
+                    ]
+                    if metric == "battery_energy":
+                        row.extend([
+                            str(reading["capacity_kwh"]).replace(".", ","),
+                            reading["capacity_source"],
+                        ])
+                    writer.writerow(row)
                 yield output.getvalue().encode("utf-8")
                 output.seek(0)
                 output.truncate(0)

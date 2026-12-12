@@ -43,6 +43,7 @@ BATTERY_MAX_SOC_PERCENT = bounded_env_float("BATTERY_MAX_SOC_PERCENT", "95", 1, 
 if BATTERY_MIN_SOC_PERCENT >= BATTERY_MAX_SOC_PERCENT:
     raise ValueError("BATTERY_MIN_SOC_PERCENT debe ser menor que BATTERY_MAX_SOC_PERCENT")
 DUPLICATE_EVERY = bounded_env_int("SIMULATOR_DUPLICATE_EVERY", "0", 0, 10000)
+DROP_EVERY = bounded_env_int("SIMULATOR_DROP_EVERY", "0", 0, 10000)
 DELAY_EVERY = bounded_env_int("SIMULATOR_DELAY_EVERY", "0", 0, 10000)
 DELAY_SECONDS = bounded_env_float("SIMULATOR_DELAY_SECONDS", "8", 0, 300)
 INVALID_EVERY = bounded_env_int("SIMULATOR_INVALID_EVERY", "0", 0, 10000)
@@ -87,6 +88,7 @@ control = {
     "battery_min_soc_percent": BATTERY_MIN_SOC_PERCENT,
     "battery_max_soc_percent": BATTERY_MAX_SOC_PERCENT,
     "duplicate_every": DUPLICATE_EVERY,
+    "drop_every": DROP_EVERY,
     "delay_every": DELAY_EVERY,
     "delay_seconds": DELAY_SECONDS,
     "invalid_every": INVALID_EVERY,
@@ -190,6 +192,7 @@ def on_message(client, userdata, message) -> None:
         battery_min_soc_percent = payload.get("battery_min_soc_percent", control["battery_min_soc_percent"])
         battery_max_soc_percent = payload.get("battery_max_soc_percent", control["battery_max_soc_percent"])
         duplicate_every = payload.get("duplicate_every")
+        drop_every = payload.get("drop_every", control["drop_every"])
         delay_every = payload.get("delay_every")
         delay_seconds = payload.get("delay_seconds")
         invalid_every = payload.get("invalid_every", control["invalid_every"])
@@ -214,6 +217,8 @@ def on_message(client, userdata, message) -> None:
             raise ValueError("battery_min_soc_percent debe ser menor que battery_max_soc_percent")
         if isinstance(duplicate_every, bool) or not isinstance(duplicate_every, int) or not 0 <= duplicate_every <= 10000:
             raise ValueError("duplicate_every fuera de rango")
+        if isinstance(drop_every, bool) or not isinstance(drop_every, int) or not 0 <= drop_every <= 10000:
+            raise ValueError("drop_every fuera de rango")
         if isinstance(delay_every, bool) or not isinstance(delay_every, int) or not 0 <= delay_every <= 10000:
             raise ValueError("delay_every fuera de rango")
         if isinstance(delay_seconds, bool) or not isinstance(delay_seconds, (int, float)) or not math.isfinite(delay_seconds) or not 0 <= delay_seconds <= 300:
@@ -239,6 +244,7 @@ def on_message(client, userdata, message) -> None:
                 "battery_min_soc_percent": float(battery_min_soc_percent),
                 "battery_max_soc_percent": float(battery_max_soc_percent),
                 "duplicate_every": duplicate_every,
+                "drop_every": drop_every,
                 "delay_every": delay_every,
                 "delay_seconds": float(delay_seconds),
                 "invalid_every": invalid_every,
@@ -374,8 +380,17 @@ def save_battery_state(battery: float) -> None:
         "battery_percent": round(battery, 3),
         "saved_at": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
     }
-    temporary_path.write_text(json.dumps(state), encoding="utf-8")
+    with temporary_path.open("w", encoding="utf-8") as state_file:
+        state_file.write(json.dumps(state))
+        state_file.flush()
+        os.fsync(state_file.fileno())
     os.replace(temporary_path, STATE_PATH)
+    if os.name == "posix":
+        directory_fd = os.open(STATE_PATH.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
 
 
 def handle_termination_signal(_signum, _frame) -> None:
@@ -400,6 +415,7 @@ def main() -> None:
     last_sample_monotonic = None
     battery_state_write_failed = False
     last_publish_failures = ()
+    last_drop_cycle = False
     try:
         while not shutdown_requested.is_set():
             settings = get_control()
@@ -407,6 +423,7 @@ def main() -> None:
                 cycle += 1
                 delayed_cycle = settings["delay_every"] > 0 and cycle % settings["delay_every"] == 0
                 duplicate_cycle = settings["duplicate_every"] > 0 and cycle % settings["duplicate_every"] == 0
+                drop_cycle = settings["drop_every"] > 0 and cycle % settings["drop_every"] == 0
                 invalid_cycle = settings["invalid_every"] > 0 and cycle % settings["invalid_every"] == 0
                 sample_monotonic = time.monotonic()
                 elapsed_seconds = INTERVAL if last_sample_monotonic is None else max(
@@ -431,30 +448,38 @@ def main() -> None:
                     elapsed_seconds,
                 )
                 publish_failures = []
-                for metric, value in readings.items():
-                    topic, unit = TOPICS[metric]
-                    payload = {
-                        "event_id": str(uuid.uuid4()),
-                        "timestamp": timestamp,
-                        "source": "simulator-1",
-                        "value": value,
-                        "unit": unit,
-                    }
-                    if metric == "production" and invalid_cycle:
-                        if settings["invalid_kind"] == "unit":
-                            payload["unit"] = "W"
-                        else:
-                            payload["value"] = -1
-                    encoded_payload = json.dumps(payload)
-                    publish_info = client.publish(topic, encoded_payload, qos=1)
-                    if publish_info.rc != mqtt.MQTT_ERR_SUCCESS:
-                        publish_failures.append(metric)
-                    if duplicate_cycle:
-                        duplicate_info = client.publish(topic, encoded_payload, qos=1)
-                        if duplicate_info.rc != mqtt.MQTT_ERR_SUCCESS and metric not in publish_failures:
+                if drop_cycle and not last_drop_cycle:
+                    print("Simulador: omitiendo publicaciones según el intervalo configurado", flush=True)
+                elif last_drop_cycle and not drop_cycle:
+                    print("Simulador: publicaciones reanudadas", flush=True)
+                last_drop_cycle = drop_cycle
+                if not drop_cycle:
+                    for metric, value in readings.items():
+                        topic, unit = TOPICS[metric]
+                        payload = {
+                            "event_id": str(uuid.uuid4()),
+                            "timestamp": timestamp,
+                            "source": "simulator-1",
+                            "value": value,
+                            "unit": unit,
+                        }
+                        if metric == "battery":
+                            payload["battery_capacity_kwh"] = settings["battery_capacity_kwh"]
+                        if metric == "production" and invalid_cycle:
+                            if settings["invalid_kind"] == "unit":
+                                payload["unit"] = "W"
+                            else:
+                                payload["value"] = -1
+                        encoded_payload = json.dumps(payload)
+                        publish_info = client.publish(topic, encoded_payload, qos=1)
+                        if publish_info.rc != mqtt.MQTT_ERR_SUCCESS:
                             publish_failures.append(metric)
+                        if duplicate_cycle:
+                            duplicate_info = client.publish(topic, encoded_payload, qos=1)
+                            if duplicate_info.rc != mqtt.MQTT_ERR_SUCCESS and metric not in publish_failures:
+                                publish_failures.append(metric)
                 current_publish_failures = tuple(publish_failures)
-                if current_publish_failures and current_publish_failures != last_publish_failures:
+                if not drop_cycle and current_publish_failures and current_publish_failures != last_publish_failures:
                     metric_labels = {
                         "production": "producción",
                         "consumption": "consumo",
@@ -465,9 +490,10 @@ def main() -> None:
                         f"{', '.join(metric_labels[metric] for metric in current_publish_failures)}",
                         flush=True,
                     )
-                elif last_publish_failures and not current_publish_failures:
+                elif not drop_cycle and last_publish_failures and not current_publish_failures:
                     print("Simulador: publicación de lecturas MQTT recuperada", flush=True)
-                last_publish_failures = current_publish_failures
+                if not drop_cycle:
+                    last_publish_failures = current_publish_failures
                 try:
                     save_battery_state(battery)
                     if battery_state_write_failed:
@@ -477,8 +503,9 @@ def main() -> None:
                     if not battery_state_write_failed:
                         print(f"Simulador: no se pudo guardar el estado de batería; continúa en memoria ({error})", flush=True)
                     battery_state_write_failed = True
+                publication_note = " · ciclo omitido; no se publicaron lecturas" if drop_cycle else ""
                 print(
-                    f"Producción {readings['production']} kW · consumo {readings['consumption']} kW · batería {readings['battery']} %",
+                    f"Producción {readings['production']} kW · consumo {readings['consumption']} kW · batería {readings['battery']} %{publication_note}",
                     flush=True,
                 )
             else:

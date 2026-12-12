@@ -133,6 +133,8 @@
     .chart-head { display: flex; justify-content: space-between; align-items: start; gap: 16px; }
     .chart-title { margin: 0; font-size: 16px; letter-spacing: -.35px; }
     .chart-subtitle { margin: 5px 0 0; color: var(--muted); font-size: 11px; }
+    .chart-note { margin: 5px 0 0; color: #8a6424; font-size: 11px; line-height: 1.45; }
+    .chart-note:empty { display: none; }
     .controls { display: flex; flex-wrap: wrap; justify-content: end; gap: 5px; }
     .segmented { display: flex; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 9px; background: #fafbf9; }
     .segmented button { appearance: none; border: 0; border-radius: 6px; background: transparent; padding: 7px 9px; color: #758077; font: inherit; font-size: 10px; cursor: pointer; }
@@ -148,10 +150,12 @@
     .chart-empty { position: absolute; inset: 0; display: grid; place-content: center; gap: 5px; color: #818b82; text-align: center; font-size: 12px; pointer-events: none; }
     .chart-empty strong { color: #4a584d; font-size: 14px; }
     .chart-empty[hidden] { display: none; }
-    .chart-tooltip { position: absolute; z-index: 2; display: grid; gap: 5px; min-width: 140px; padding: 10px 12px; border: 1px solid #e6ebe3; border-radius: 10px; background: #fff; box-shadow: 0 7px 22px #17241d16; pointer-events: none; }
+    .chart-tooltip { position: absolute; z-index: 2; display: grid; gap: 5px; min-width: 140px; max-width: min(260px, calc(100vw - 32px)); padding: 10px 12px; border: 1px solid #e6ebe3; border-radius: 10px; background: #fff; box-shadow: 0 7px 22px #17241d16; pointer-events: none; }
     .chart-tooltip[hidden] { display: none; }
     .tooltip-time { color: #778178; font-size: 10px; }
     .tooltip-value { color: #263d2c; font-size: 14px; font-weight: 720; }
+    .tooltip-meta { color: var(--muted); font-size: 10px; line-height: 1.4; }
+    .tooltip-meta:empty { display: none; }
     .chart-legend { display: flex; align-items: center; gap: 17px; min-height: 27px; color: #78827a; font-size: 10px; }
     .legend-item { display: flex; align-items: center; gap: 6px; }
     .legend-line { width: 14px; height: 3px; border-radius: 4px; background: var(--green); }
@@ -308,6 +312,7 @@
         <label class="sim-control-field">Reserva mínima de batería (%)<input id="sim-battery-min-soc" type="number" min="0" max="99" step="any" value="8"></label>
         <label class="sim-control-field">Carga máxima de batería (%)<input id="sim-battery-max-soc" type="number" min="1" max="100" step="any" value="95"></label>
         <label class="sim-control-field">Duplicar cada N ciclos (0 desactiva)<input id="sim-duplicate-every" type="number" min="0" max="10000" step="1" value="0"></label>
+        <label class="sim-control-field">Omitir todas las publicaciones cada N ciclos (0 desactiva)<input id="sim-drop-every" type="number" min="0" max="10000" step="1" value="0"></label>
         <label class="sim-control-field">Marcar retraso cada N ciclos (0 desactiva)<input id="sim-delay-every" type="number" min="0" max="10000" step="1" value="0"></label>
         <label class="sim-control-field">Antigüedad de esa marca (segundos)<input id="sim-delay-seconds" type="number" min="0" max="300" step="any" value="8"></label>
         <label class="sim-control-field">Lectura inválida cada N ciclos (0 desactiva)<input id="sim-invalid-every" type="number" min="0" max="10000" step="1" value="0"></label>
@@ -322,7 +327,7 @@
 
     <section class="chart-card" aria-label="Histórico de mediciones">
       <div class="chart-head">
-        <div><h2 class="chart-title">Histórico</h2><p id="chart-subtitle" class="chart-subtitle">Producción solar · últimos 24 h</p></div>
+        <div><h2 class="chart-title">Histórico</h2><p id="chart-subtitle" class="chart-subtitle">Producción solar · últimos 24 h</p><p id="chart-note" class="chart-note" role="status" aria-live="polite" aria-atomic="true"></p></div>
         <div class="controls">
           <button id="copy-view-link" class="export-button" type="button">Copiar vista</button><span id="copy-view-status" class="sr-only" role="status" aria-live="polite"></span>
           <a id="export-csv" class="export-button" href="/api/export.csv?metric=production&amp;hours=24" aria-label="Descargar todas las lecturas del periodo seleccionado en CSV" title="Incluye todas las lecturas, aunque el gráfico esté muestreado" download>CSV periodo</a>
@@ -350,7 +355,7 @@
         <canvas id="history-chart" aria-label="Gráfico del histórico" aria-describedby="chart-announcement" aria-keyshortcuts="ArrowLeft ArrowRight Home End Escape" role="img" tabindex="0"></canvas>
         <span id="chart-announcement" class="sr-only" aria-live="polite" aria-atomic="true">Usa las flechas izquierda y derecha para explorar las lecturas; Inicio y Fin saltan al primer y último punto, y Escape cierra el detalle.</span>
         <div id="chart-empty" class="chart-empty"><strong>Esperando mediciones</strong><span>El gráfico aparecerá al recibir los primeros datos.</span></div>
-        <div id="chart-tooltip" class="chart-tooltip" role="tooltip" hidden><span id="tooltip-time" class="tooltip-time"></span><strong id="tooltip-value" class="tooltip-value"></strong></div>
+        <div id="chart-tooltip" class="chart-tooltip" role="tooltip" hidden><span id="tooltip-time" class="tooltip-time"></span><strong id="tooltip-value" class="tooltip-value"></strong><span id="tooltip-capacity" class="tooltip-meta"></span></div>
       </div>
       <div class="chart-legend"><span class="legend-item"><span id="legend-line" class="legend-line"></span><span id="legend-label">Producción solar (kW)</span></span></div>
     </section>
@@ -563,7 +568,7 @@
                   ? 'Límite máximo'
                   : '';
             if (batteryAlert.textContent !== batteryAlertText) batteryAlert.textContent = batteryAlertText;
-            document.getElementById('battery-energy').textContent = `Energía almacenada · ${storedKwh.toLocaleString('es-ES', { maximumFractionDigits: 2 })} / ${capacity.toLocaleString('es-ES', { maximumFractionDigits: 1 })} kWh estimados`;
+            document.getElementById('battery-energy').textContent = `Energía estimada · ${storedKwh.toLocaleString('es-ES', { maximumFractionDigits: 2 })} kWh (capacidad actual: ${capacity.toLocaleString('es-ES', { maximumFractionDigits: 1 })} kWh)`;
           }
         }
         const dot = document.getElementById(`${metric}-dot`);
@@ -758,6 +763,7 @@
       document.getElementById('sim-battery-min-soc').value = config.battery_min_soc_percent;
       document.getElementById('sim-battery-max-soc').value = config.battery_max_soc_percent;
       document.getElementById('sim-duplicate-every').value = config.duplicate_every;
+      document.getElementById('sim-drop-every').value = config.drop_every;
       document.getElementById('sim-delay-every').value = config.delay_every;
       document.getElementById('sim-delay-seconds').value = config.delay_seconds;
       document.getElementById('sim-invalid-every').value = config.invalid_every;
@@ -778,6 +784,7 @@
         battery_min_soc_percent: Number(document.getElementById('sim-battery-min-soc').value),
         battery_max_soc_percent: Number(document.getElementById('sim-battery-max-soc').value),
         duplicate_every: Number(document.getElementById('sim-duplicate-every').value),
+        drop_every: Number(document.getElementById('sim-drop-every').value),
         delay_every: Number(document.getElementById('sim-delay-every').value),
         delay_seconds: Number(document.getElementById('sim-delay-seconds').value),
         invalid_every: Number(document.getElementById('sim-invalid-every').value),
@@ -1255,9 +1262,7 @@
         : hours === 168
           ? 'últimos 7 días'
           : `últimos ${hours} h`;
-      const metricLabel = metric === 'battery_energy'
-        ? `${info.label} · capacidad actual`
-        : ['grid_import', 'grid_export'].includes(metric)
+      const metricLabel = ['grid_import', 'grid_export'].includes(metric)
           ? `${info.label} · estimación sin batería`
           : info.label;
       const batteryLimitsLabel = metric === 'battery'
@@ -1267,6 +1272,10 @@
       const totalCount = Number(data.total_count ?? latestReadings.length).toLocaleString('es-ES');
       const samplingLabel = data.sampled ? `${sampleCount} de ${totalCount} puntos` : `${totalCount} puntos`;
       document.getElementById('chart-subtitle').textContent = `${metricLabel} · ${periodLabel}${batteryLimitsLabel} · ${samplingLabel} · ${dashboardTimeZone}`;
+      const fallbackCount = Number(data.capacity_fallback_count || 0);
+      document.getElementById('chart-note').textContent = metric === 'battery_energy' && fallbackCount > 0
+        ? `${fallbackCount.toLocaleString('es-ES')} lecturas antiguas usan la capacidad actual como estimación; las demás conservan la capacidad registrada.`
+        : '';
       document.getElementById('legend-label').textContent = metric === 'battery'
         ? `${info.label} (%) · naranja: reserva / verde: máximo`
         : `${info.label} (${info.unit})`;
@@ -1507,7 +1516,8 @@
       const sourceWidth = sourceCanvas.width / ratio;
       const sourceHeight = sourceCanvas.height / ratio;
       const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'zona local';
-      const subtitle = `${document.getElementById('chart-subtitle').textContent} · ${timeZone}`;
+      const chartNote = document.getElementById('chart-note').textContent;
+      const subtitle = `${document.getElementById('chart-subtitle').textContent}${chartNote ? ` · ${chartNote}` : ''} · ${timeZone}`;
       const exportedAt = new Date().toISOString().replace(/[:.]/g, '-');
       const exportCanvas = document.createElement('canvas');
       const context = exportCanvas.getContext('2d');
@@ -1575,13 +1585,17 @@
         day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: dashboardTimeZone,
       });
       const formattedValue = Number(point.reading.value).toLocaleString('es-ES', { maximumFractionDigits: 2 });
+      const capacityNote = selectedMetric === 'battery_energy'
+        ? `Capacidad aplicada: ${Number(point.reading.capacity_kwh).toLocaleString('es-ES', { maximumFractionDigits: 1 })} kWh (${point.reading.capacity_fallback ? 'estimada' : 'registrada'})`
+        : '';
       document.getElementById('tooltip-time').textContent = `${formattedTime} · ${dashboardTimeZone}`;
       document.getElementById('tooltip-value').textContent = `${formattedValue} ${info.unit}`;
-      chartTooltip.style.left = `${Math.max(8, Math.min(bounds.width - 155, point.x + 12))}px`;
-      chartTooltip.style.top = `${Math.max(8, point.y - 54)}px`;
+      document.getElementById('tooltip-capacity').textContent = capacityNote;
       chartTooltip.hidden = false;
+      chartTooltip.style.left = `${Math.max(8, Math.min(bounds.width - chartTooltip.offsetWidth - 8, point.x + 12))}px`;
+      chartTooltip.style.top = `${Math.max(8, point.y - chartTooltip.offsetHeight - 8)}px`;
       activeTooltipTimestamp = point.reading.timestamp;
-      return { formattedTime, formattedValue, info };
+      return { formattedTime, formattedValue, info, capacityNote };
     }
     function nearestChartPoint(pointerX) {
       let nearest = chartPoints[0];
@@ -1592,7 +1606,8 @@
     }
     function announceChartPoint(point) {
       const selected = showChartTooltip(point);
-      document.getElementById('chart-announcement').textContent = `${selected.info.label}: ${selected.formattedValue} ${selected.info.unit}, ${selected.formattedTime} (${dashboardTimeZone}). Punto ${keyboardPointIndex + 1} de ${chartPoints.length}.`;
+      const capacityDetail = selected.capacityNote ? ` ${selected.capacityNote}.` : '';
+      document.getElementById('chart-announcement').textContent = `${selected.info.label}: ${selected.formattedValue} ${selected.info.unit}.${capacityDetail} ${selected.formattedTime} (${dashboardTimeZone}). Punto ${keyboardPointIndex + 1} de ${chartPoints.length}.`;
     }
     historyCanvas.addEventListener('pointermove', (event) => {
       if (!chartPoints.length || event.pointerType === 'touch') return;
