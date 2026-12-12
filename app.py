@@ -24,6 +24,17 @@ import paho.mqtt.client as mqtt
 from paho.mqtt.enums import CallbackAPIVersion
 
 
+PROCESS_STARTED_AT = datetime.now(timezone.utc)
+
+
+def process_lifetime_payload(now: datetime | None = None) -> dict:
+    current_time = now or datetime.now(timezone.utc)
+    return {
+        "ingestor_started_at": PROCESS_STARTED_AT.isoformat(timespec="seconds").replace("+00:00", "Z"),
+        "ingestor_uptime_seconds": round(max(0.0, (current_time - PROCESS_STARTED_AT).total_seconds()), 1),
+    }
+
+
 BASE_DIR = Path(__file__).resolve().parent
 DATABASE_PATH = Path(os.getenv("DATABASE_PATH", str(BASE_DIR / "data" / "energy.db")))
 MQTT_HOST = os.getenv("MQTT_HOST", "localhost")
@@ -508,6 +519,10 @@ def mqtt_subscription_snapshot() -> dict:
         return dict(_mqtt_subscription_states)
 
 
+def mqtt_ingestion_ready(broker_connected: bool, subscriptions: dict) -> bool:
+    return broker_connected and subscriptions.get("energy/+") == "aceptada"
+
+
 def mqtt_on_connect(client, userdata, flags, reason_code, properties) -> None:
     global _mqtt_connected
     with _mqtt_lock:
@@ -629,19 +644,39 @@ def query_readings(metric: str, hours: int, limit: int) -> tuple[list[dict], int
                    SELECT * FROM counted ORDER BY timestamp DESC, event_id DESC LIMIT 1""",
                 raw_params,
             ).fetchall()
-        elif limit <= 3:
+        elif limit == 2:
             rows = connection.execute(
                 f"""WITH raw AS ({raw_query}), numbered AS (
                      SELECT event_id, metric, value, unit, source, timestamp,
                             ROW_NUMBER() OVER (ORDER BY timestamp ASC, event_id ASC) AS sequence,
                             COUNT(*) OVER () AS total
                      FROM raw
+                   )
+                   SELECT event_id, metric, value, unit, source, timestamp, total FROM numbered
+                   WHERE total <= ? OR sequence = 1 OR sequence = total
+                   ORDER BY timestamp ASC, event_id ASC""",
+                (*raw_params, limit),
+            ).fetchall()
+        elif limit <= 3:
+            rows = connection.execute(
+                f"""WITH raw AS ({raw_query}), numbered AS (
+                     SELECT event_id, metric, value, unit, source, timestamp,
+                            ROW_NUMBER() OVER (ORDER BY timestamp ASC, event_id ASC) AS sequence,
+                            COUNT(*) OVER () AS total,
+                            MIN(timestamp) OVER () AS first_timestamp,
+                            MAX(timestamp) OVER () AS last_timestamp
+                     FROM raw
                    ), bucketed AS (
                      SELECT event_id, metric, value, unit, source, timestamp, sequence, total,
                             ROW_NUMBER() OVER (
                               PARTITION BY CASE
                                 WHEN total <= ? THEN sequence
-                                ELSE CAST((sequence - 1) * (? - 1) / (total - 1) AS INTEGER)
+                                WHEN first_timestamp = last_timestamp
+                                  THEN CAST((sequence - 1) * (? - 1) / (total - 1) AS INTEGER)
+                                ELSE CAST(
+                                  (julianday(timestamp) - julianday(first_timestamp)) * (? - 1)
+                                  / (julianday(last_timestamp) - julianday(first_timestamp)) AS INTEGER
+                                )
                               END
                               ORDER BY sequence ASC
                             ) AS bucket_position
@@ -650,7 +685,7 @@ def query_readings(metric: str, hours: int, limit: int) -> tuple[list[dict], int
                    SELECT event_id, metric, value, unit, source, timestamp, total FROM bucketed
                    WHERE bucket_position = 1
                    ORDER BY timestamp ASC, event_id ASC""",
-                (*raw_params, limit, limit),
+                (*raw_params, limit, limit, limit),
             ).fetchall()
         else:
             bucket_count = max(1, (limit - 2) // 2)
@@ -658,13 +693,20 @@ def query_readings(metric: str, hours: int, limit: int) -> tuple[list[dict], int
                 f"""WITH raw AS ({raw_query}), numbered AS (
                      SELECT event_id, metric, value, unit, source, timestamp,
                             ROW_NUMBER() OVER (ORDER BY timestamp ASC, event_id ASC) AS sequence,
-                            COUNT(*) OVER () AS total
+                            COUNT(*) OVER () AS total,
+                            MIN(timestamp) OVER () AS first_timestamp,
+                            MAX(timestamp) OVER () AS last_timestamp
                      FROM raw
                    ), grouped AS (
                      SELECT event_id, metric, value, unit, source, timestamp, sequence, total,
                             CASE
                               WHEN total <= ? THEN sequence
-                              ELSE CAST((sequence - 1) * (? - 1) / (total - 1) AS INTEGER)
+                              WHEN first_timestamp = last_timestamp
+                                THEN CAST((sequence - 1) * (? - 1) / (total - 1) AS INTEGER)
+                              ELSE CAST(
+                                (julianday(timestamp) - julianday(first_timestamp)) * (? - 1)
+                                / (julianday(last_timestamp) - julianday(first_timestamp)) AS INTEGER
+                              )
                             END AS bucket
                      FROM numbered
                    ), ranked AS (
@@ -677,7 +719,7 @@ def query_readings(metric: str, hours: int, limit: int) -> tuple[list[dict], int
                    WHERE total <= ? OR sequence = 1 OR sequence = total
                       OR minimum_position = 1 OR maximum_position = 1
                    ORDER BY timestamp ASC, event_id ASC""",
-                (*raw_params, limit, bucket_count, limit),
+                (*raw_params, limit, bucket_count, bucket_count, limit),
             ).fetchall()
     readings = []
     total_count = 0
@@ -1139,10 +1181,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
         publish_queued = False
         publish_error = None
         if client is not None:
-            publish_info = publish_current_simulator_config(client)
-            publish_queued = publish_info.rc == mqtt.MQTT_ERR_SUCCESS
-            if not publish_queued:
-                publish_error = f"No se pudo encolar la publicación MQTT ({publish_info.rc}); se intentará al reconectar"
+            try:
+                publish_info = publish_current_simulator_config(client)
+                publish_queued = publish_info.rc == mqtt.MQTT_ERR_SUCCESS
+                if not publish_queued:
+                    publish_error = f"No se pudo encolar la publicación MQTT ({publish_info.rc}); se intentará al reconectar"
+            except (OSError, RuntimeError, ValueError) as error:
+                print(f"HTTP: configuración guardada, pero falló su publicación MQTT: {error}", flush=True)
+                publish_error = "Configuración guardada; se enviará al reconectar con el broker"
         else:
             publish_error = "Broker desconectado; se enviará al reconectar"
         self.send_json({"ok": True, "publish_queued": publish_queued, "config": config, "message": publish_error}, 202)
@@ -1226,9 +1272,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def health_payload(self) -> None:
         with _mqtt_lock:
             broker_connected = _mqtt_connected
+        subscriptions = mqtt_subscription_snapshot()
         service_status = {
+            **process_lifetime_payload(),
             "mqtt_connected": broker_connected,
-            "mqtt_subscriptions": mqtt_subscription_snapshot(),
+            "mqtt_subscriptions": subscriptions,
             **simulator_presence_snapshot(),
         }
         try:
@@ -1239,13 +1287,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.send_json({
                 "status": "unhealthy",
                 "database": "unavailable",
+                "ingestion_ready": False,
                 "error": "La base de datos no está disponible temporalmente",
                 **service_status,
             }, 503)
             return
+        ingestion_ready = mqtt_ingestion_ready(broker_connected, subscriptions)
         self.send_json({
             "status": "ok",
             "database": "ok",
+            "ingestion_ready": ingestion_ready,
             **service_status,
         })
 
@@ -1279,13 +1330,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
             }
         with _mqtt_lock:
             connected = _mqtt_connected
+        subscriptions = mqtt_subscription_snapshot()
         with _simulator_control_lock:
             simulator_paused = SIMULATOR_CONTROL["paused"]
             battery_min_soc_percent = SIMULATOR_CONTROL["battery_min_soc_percent"]
             battery_max_soc_percent = SIMULATOR_CONTROL["battery_max_soc_percent"]
         return {
+            **process_lifetime_payload(now),
             "mqtt_connected": connected,
-            "mqtt_subscriptions": mqtt_subscription_snapshot(),
+            "mqtt_subscriptions": subscriptions,
+            "ingestion_ready": mqtt_ingestion_ready(connected, subscriptions),
             **simulator_presence_snapshot(),
             "simulator_paused": simulator_paused,
             "battery_capacity_kwh": current_battery_capacity_kwh(),

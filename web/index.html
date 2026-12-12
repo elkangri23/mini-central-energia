@@ -30,6 +30,7 @@
     .system-status { display: flex; align-items: center; gap: 9px; border: 1px solid var(--line); background: var(--paper); border-radius: 999px; padding: 10px 14px; color: #536057; font-size: 12px; font-weight: 600; }
     .dot { width: 8px; height: 8px; background: #b6c0b9; border-radius: 50%; }
     .dot.online { background: #39a86c; box-shadow: 0 0 0 4px #e6f4eb; }
+    .dot.degraded { background: #d1a84c; box-shadow: 0 0 0 4px #f8f1df; }
     .dot.offline { background: #d58450; box-shadow: 0 0 0 4px #fbefe6; }
     .eyebrow { color: var(--green); font-size: 11px; font-weight: 750; letter-spacing: 1.45px; text-transform: uppercase; }
     h1 { margin: 10px 0 8px; font-size: clamp(29px, 4vw, 40px); letter-spacing: -1.7px; line-height: 1.1; }
@@ -75,7 +76,7 @@
     .sim-control-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 14px; }
     .sim-control-actions button { border: 0; border-radius: 8px; padding: 9px 13px; background: #193b2a; color: white; font: inherit; font-size: 11px; font-weight: 650; cursor: pointer; }
     .sim-control-actions button.secondary { border: 1px solid var(--line); background: transparent; color: var(--ink); }
-    .sim-control-actions button:disabled { opacity: .55; cursor: wait; }
+    .sim-control-actions button:disabled { opacity: .55; cursor: not-allowed; }
     .sim-control-status { color: #78827b; font-size: 10px; }
     .sim-connection-status { display: inline-flex; align-items: center; gap: 7px; color: #78827b; font-size: 10px; }
     .sim-connection-status::before { width: 7px; height: 7px; border-radius: 50%; background: #b6c0b9; content: ''; }
@@ -154,6 +155,10 @@
     .updated { flex: 0 0 auto; color: #879087; font-size: 10px; }
     .error-banner { display: none; margin-bottom: 17px; padding: 12px 15px; border: 1px solid #f1d4bf; border-radius: 11px; background: #fff7f0; color: #925f39; font-size: 12px; }
     .error-banner.visible { display: block; }
+    button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid #477c58; outline-offset: 2px; }
+    @media (prefers-reduced-motion: reduce) {
+      .battery-fill { transition: none; }
+    }
     @media (max-width: 1000px) {
       .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .diagnostics-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
@@ -162,7 +167,9 @@
     }
     @media (max-width: 700px) {
       .shell { padding: 22px 17px 30px; }
-      header { margin-bottom: 27px; }
+      header { align-items: flex-start; flex-direction: column; gap: 16px; margin-bottom: 27px; }
+      .system-status { max-width: 100%; }
+      .system-status [role="status"] { min-width: 0; }
       .topline { align-items: start; flex-direction: column; gap: 13px; }
       .cards { grid-template-columns: 1fr; gap: 10px; }
       .card { min-height: 0; padding: 16px 18px; }
@@ -200,7 +207,7 @@
       <div class="demo-badge">Datos simulados · sin conexión a una instalación real</div>
     </section>
 
-    <div id="error-banner" class="error-banner" role="status">No se pudieron actualizar los datos. Reintentando…</div>
+    <div id="error-banner" class="error-banner" role="status" aria-atomic="true">No se pudieron actualizar los datos. Reintentando…</div>
 
     <section class="cards" aria-label="Últimas mediciones">
       <article class="card">
@@ -218,7 +225,7 @@
         <div class="card-value"><span id="battery-value">—</span><span>%</span></div>
         <div id="battery-track" class="battery-track" role="progressbar" aria-label="Carga de la batería" aria-valuemin="0" aria-valuemax="100"><div id="battery-fill" class="battery-fill"></div></div>
         <div id="battery-energy" class="card-foot">Energía almacenada · esperando lectura</div>
-        <div class="card-foot"><span id="battery-dot" class="dot"></span><span id="battery-age">Esperando primera lectura</span><span id="battery-alert" class="battery-alert" role="status" aria-live="polite"></span></div>
+        <div class="card-foot"><span id="battery-dot" class="dot"></span><span id="battery-age">Esperando primera lectura</span><span id="battery-alert" class="battery-alert" role="status" aria-live="polite" aria-atomic="true"></span></div>
       </article>
       <article class="card">
         <div class="card-top"><div class="card-label">Balance instantáneo</div><div class="card-icon" aria-hidden="true">±</div></div>
@@ -252,7 +259,7 @@
     </section>
 
     <section id="daily-energy-section" class="daily-energy" aria-label="Desglose diario de energía">
-      <div class="energy-heading"><h2 id="daily-energy-title" class="energy-title">Energía por día · últimos 7 días</h2><div class="daily-heading-tools"><span id="daily-energy-note" class="energy-note">Calculando cobertura diaria…</span><label class="sr-only" for="daily-energy-days">Número de días del desglose diario (1 a 31)</label><input id="daily-energy-days" type="number" min="1" max="31" step="1" value="7" required title="Elige entre 1 y 31 días"><a id="daily-energy-csv" class="export-button" href="/api/energy/daily.csv?days=7" download>↓ CSV</a></div></div>
+      <div class="energy-heading"><h2 id="daily-energy-title" class="energy-title">Energía por día · últimos 7 días</h2><div class="daily-heading-tools"><span id="daily-energy-note" class="energy-note">Calculando cobertura diaria…</span><label class="sr-only" for="daily-energy-days">Número de días del desglose diario (1 a 31)</label><input id="daily-energy-days" type="number" min="1" max="31" step="1" value="7" required title="Elige entre 1 y 31 días"><a id="daily-energy-csv" class="export-button" href="/api/energy/daily.csv?days=7" aria-label="Descargar el desglose diario de los últimos 7 días en CSV" download>↓ CSV</a></div></div>
       <div class="daily-table-wrap" role="region" aria-label="Desglose diario de energía, desplazable horizontalmente" tabindex="0">
         <table class="daily-table">
           <caption class="sr-only">Producción, consumo, balance neto, importación, excedente, coste de compra, crédito por exportación y coste neto estimados con su cobertura por día y para el periodo.</caption>
@@ -264,7 +271,7 @@
     </section>
 
     <section class="diagnostics-card" aria-label="Calidad de la telemetría">
-      <div class="diagnostics-heading"><h2 class="diagnostics-title">Calidad del flujo</h2><span class="diagnostics-note">Contadores desde el último arranque del ingestor</span></div>
+      <div class="diagnostics-heading"><h2 class="diagnostics-title">Calidad del flujo</h2><span id="ingestion-uptime" class="diagnostics-note">Contadores desde el último arranque del ingestor</span></div>
       <div class="diagnostics-grid">
         <article class="diagnostic-item"><div class="diagnostic-label">Mensajes recibidos</div><strong id="stat-received" class="diagnostic-value">0</strong></article>
         <article class="diagnostic-item"><div class="diagnostic-label">Guardadas en el histórico</div><strong id="stat-stored" class="diagnostic-value">0</strong></article>
@@ -303,7 +310,7 @@
         <div><h2 class="chart-title">Histórico</h2><p id="chart-subtitle" class="chart-subtitle">Producción solar · últimos 24 h</p></div>
         <div class="controls">
           <button id="copy-view-link" class="export-button" type="button">Copiar vista</button><span id="copy-view-status" class="sr-only" role="status" aria-live="polite"></span>
-          <a id="export-csv" class="export-button" href="/api/export.csv?metric=production&amp;hours=24" download>CSV periodo</a>
+          <a id="export-csv" class="export-button" href="/api/export.csv?metric=production&amp;hours=24" aria-label="Descargar todas las lecturas del periodo seleccionado en CSV" title="Incluye todas las lecturas, aunque el gráfico esté muestreado" download>CSV periodo</a>
           <a id="export-all-csv" class="export-button" href="/api/export.csv?metric=production&amp;all=1" aria-label="Descargar todo el histórico de esta magnitud en CSV" title="Todo el histórico de la magnitud seleccionada" download>Todo CSV</a>
           <button id="export-chart-png" class="export-button" type="button" aria-label="Descargar el gráfico actual como PNG" disabled>PNG gráfico</button>
           <div class="segmented" role="group" aria-label="Magnitud del gráfico">
@@ -437,7 +444,7 @@
       if (dashboardRefreshTimer !== null) window.clearInterval(dashboardRefreshTimer);
       const interval = selectedHours >= 720 ? 30000 : selectedHours >= 168 ? 15000 : 3000;
       dashboardRefreshTimer = window.setInterval(() => {
-        if (!document.hidden) refresh();
+        if (!document.hidden && navigator.onLine) refresh();
       }, interval);
     }
 
@@ -458,7 +465,9 @@
       document.getElementById('daily-energy-days').value = String(selectedDailyDays);
       document.getElementById('daily-energy-title').textContent = `Energía por día · últimos ${selectedDailyDays} días`;
       document.getElementById('daily-energy-section').setAttribute('aria-label', `Desglose diario de energía de los últimos ${selectedDailyDays} días`);
-      document.getElementById('daily-energy-csv').href = `/api/energy/daily.csv?days=${selectedDailyDays}`;
+      const csvLink = document.getElementById('daily-energy-csv');
+      csvLink.href = `/api/energy/daily.csv?days=${selectedDailyDays}`;
+      csvLink.setAttribute('aria-label', `Descargar el desglose diario de los últimos ${selectedDailyDays} días en CSV`);
     }
 
     function relativeAge(seconds, online) {
@@ -488,24 +497,25 @@
         min: Number(status.battery_min_soc_percent),
         max: Number(status.battery_max_soc_percent),
       };
-      updateDiagnostics(status.ingestion);
-      const mqttSubscriptions = Object.entries(status.mqtt_subscriptions || {});
-      const failedSubscriptions = mqttSubscriptions.filter(([, state]) => (
+      updateDiagnostics(status.ingestion, status);
+      const ingestionSubscription = status.mqtt_subscriptions?.['energy/+'];
+      const failedSubscriptions = Object.entries(status.mqtt_subscriptions || {}).filter(([, state]) => (
         state.startsWith('rechazada') || state.startsWith('error al solicitar')
       ));
-      const pendingSubscriptions = status.mqtt_connected && (
-        mqttSubscriptions.length === 0 || mqttSubscriptions.some(([, state]) => state === 'pendiente')
+      const ingestionReady = status.ingestion_ready ?? (
+        status.mqtt_connected && ingestionSubscription === 'aceptada'
       );
       const brokerDot = document.getElementById('broker-dot');
-      brokerDot.className = `dot ${status.mqtt_connected ? 'online' : 'offline'}`;
+      brokerDot.className = `dot ${!status.mqtt_connected ? 'offline' : ingestionReady ? 'online' : 'degraded'}`;
       const brokerStatus = document.getElementById('broker-status');
       const brokerStatusText = !status.mqtt_connected
         ? 'Broker desconectado'
-        : failedSubscriptions.length > 0
-          ? 'Broker conectado · suscripción fallida'
-          : pendingSubscriptions
-            ? 'Broker conectado · validando suscripciones'
-            : 'Broker conectado';
+        : ingestionReady
+          ? 'Broker conectado · ingesta lista'
+          : typeof ingestionSubscription === 'string'
+            && (ingestionSubscription.startsWith('rechazada') || ingestionSubscription.startsWith('error al solicitar'))
+            ? 'Broker conectado · suscripción de ingesta fallida'
+            : 'Broker conectado · validando ingesta';
       if (brokerStatus.textContent !== brokerStatusText) brokerStatus.textContent = brokerStatusText;
       updateSimulatorConnectionStatus(status);
       for (const [metric, source] of Object.entries(status.sources)) {
@@ -529,13 +539,14 @@
             batteryAlert.classList.toggle('critical', percentage < 10);
             const atMaximumCharge = percentage >= maximumCharge - 0.05;
             batteryAlert.classList.toggle('full', atMaximumCharge && percentage >= 20);
-            batteryAlert.textContent = percentage < 10
+            const batteryAlertText = percentage < 10
               ? 'Carga crítica'
               : percentage < 20
                 ? 'Carga baja'
                 : atMaximumCharge
                   ? 'Límite máximo'
                   : '';
+            if (batteryAlert.textContent !== batteryAlertText) batteryAlert.textContent = batteryAlertText;
             document.getElementById('battery-energy').textContent = `Energía almacenada · ${storedKwh.toLocaleString('es-ES', { maximumFractionDigits: 2 })} / ${capacity.toLocaleString('es-ES', { maximumFractionDigits: 1 })} kWh estimados`;
           }
         }
@@ -599,7 +610,7 @@
       document.getElementById('last-updated').textContent = `Última consulta · ${new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`;
     }
 
-    function updateDiagnostics(stats) {
+    function updateDiagnostics(stats, status) {
       const counters = {
         received: 'stat-received',
         stored: 'stat-stored',
@@ -618,6 +629,24 @@
       document.getElementById('stat-average-delay').textContent = stats.average_delay_seconds == null
         ? '—'
         : `${Number(stats.average_delay_seconds).toLocaleString('es-ES', { maximumFractionDigits: 2 })} s`;
+      const uptime = Math.max(0, Math.floor(Number(status.ingestor_uptime_seconds) || 0));
+      const days = Math.floor(uptime / 86400);
+      const hours = Math.floor((uptime % 86400) / 3600);
+      const minutes = Math.floor((uptime % 3600) / 60);
+      const uptimeLabel = days
+        ? `${days} d ${hours} h`
+        : hours
+          ? `${hours} h ${minutes} min`
+          : minutes
+            ? `${minutes} min`
+            : 'menos de 1 min';
+      const startedAt = Date.parse(status.ingestor_started_at);
+      const startedLabel = Number.isFinite(startedAt)
+        ? new Date(startedAt).toLocaleString('es-ES', {
+          day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: dashboardTimeZone,
+        })
+        : 'hora desconocida';
+      document.getElementById('ingestion-uptime').textContent = `Contadores desde ${startedLabel} · activo ${uptimeLabel}`;
     }
 
     function updateSimulatorConnectionStatus(status) {
@@ -697,10 +726,36 @@
       };
     }
 
-    function validateNumericFields(section, status) {
-      const invalidField = [...section.querySelectorAll('input[type="number"]')].find((field) => (
+    function updateSimulatorSaveState(announceStatus = true) {
+      const section = document.querySelector('section[aria-label="Controles del simulador"]');
+      const invalid = Boolean(invalidNumericField(section));
+      const changed = simulatorDisplayedConfig && (
+        invalid || Object.entries(readSimulatorForm()).some(([key, value]) => (
+          value !== simulatorDisplayedConfig[key]
+        ))
+      );
+      document.getElementById('sim-apply').disabled = !simulatorDefaultConfig || !changed;
+      document.getElementById('sim-reset').disabled = !simulatorDefaultConfig;
+      const status = document.getElementById('sim-control-status');
+      if (announceStatus && changed) {
+        setStatusMessage(status, invalid ? 'Revisa los campos numéricos antes de guardar.' : 'Hay cambios sin guardar.');
+      } else if (announceStatus && ['Hay cambios sin guardar.', 'Revisa los campos numéricos antes de guardar.'].includes(status.textContent)) {
+        setStatusMessage(status, 'Configuración cargada.');
+      }
+    }
+
+    function setStatusMessage(element, message) {
+      if (element.textContent !== message) element.textContent = message;
+    }
+
+    function invalidNumericField(section) {
+      return [...section.querySelectorAll('input[type="number"]')].find((field) => (
         field.value.trim() === '' || !field.checkValidity()
       ));
+    }
+
+    function validateNumericFields(section, status) {
+      const invalidField = invalidNumericField(section);
       if (!invalidField) return true;
 
       invalidField.focus();
@@ -725,9 +780,8 @@
         const config = await response.json();
         if (!response.ok) throw new Error(config.error || 'No se pudo leer la configuración');
         simulatorDefaultConfig = config.defaults;
-        document.getElementById('sim-reset').disabled = !simulatorDefaultConfig;
         showSimulatorConfig(config);
-        document.getElementById('sim-apply').disabled = !simulatorDefaultConfig;
+        updateSimulatorSaveState(false);
         simulatorFields.forEach((field) => { field.disabled = !simulatorDefaultConfig; });
         updateSimulatorConnectionStatus(config);
         status.textContent = 'Configuración cargada.';
@@ -735,7 +789,7 @@
         status.textContent = 'No se pudo leer la configuración; nuevo intento en 5 s.';
         simulatorConfigRetryTimer = window.setTimeout(() => {
           simulatorConfigRetryTimer = null;
-          if (!document.hidden) loadSimulatorConfig();
+          if (!document.hidden && navigator.onLine) loadSimulatorConfig();
         }, 5000);
       } finally {
         simulatorConfigLoading = false;
@@ -755,6 +809,7 @@
       )));
       if (!Object.keys(payload).length) {
         status.textContent = 'No hay cambios que aplicar.';
+        updateSimulatorSaveState(false);
         return;
       }
       const simulatorFields = [...simulatorSection.querySelectorAll('input, select')];
@@ -778,7 +833,7 @@
       } catch (error) {
         status.textContent = error.message;
       } finally {
-        button.disabled = !simulatorDefaultConfig;
+        updateSimulatorSaveState(false);
         resetButton.disabled = !simulatorDefaultConfig;
         simulatorFields.forEach((field) => { field.disabled = false; });
       }
@@ -801,6 +856,24 @@
         import_eur_kwh: Number(document.getElementById('tariff-import-price').value),
         export_eur_kwh: Number(document.getElementById('tariff-export-price').value),
       };
+    }
+
+    function updateTariffSaveState(announceStatus = true) {
+      const section = document.querySelector('section[aria-label="Configuración de tarifas energéticas"]');
+      const invalid = Boolean(invalidNumericField(section));
+      const changed = tariffDisplayedConfig && (
+        invalid || Object.entries(readTariffForm()).some(([key, value]) => (
+          value !== tariffDisplayedConfig[key]
+        ))
+      );
+      document.getElementById('tariff-save').disabled = !tariffDefaultConfig || !changed;
+      document.getElementById('tariff-reset').disabled = !tariffDefaultConfig;
+      const status = document.getElementById('tariff-status');
+      if (announceStatus && changed) {
+        setStatusMessage(status, invalid ? 'Revisa los valores numéricos antes de guardar.' : 'Hay cambios sin guardar.');
+      } else if (announceStatus && ['Hay cambios sin guardar.', 'Revisa los valores numéricos antes de guardar.'].includes(status.textContent)) {
+        setStatusMessage(status, 'Tarifas listas');
+      }
     }
 
     function showTariffHistory(history) {
@@ -847,15 +920,14 @@
         tariffDefaultConfig = result.defaults;
         showTariffConfig(result.tariff);
         showTariffHistory(result.history || []);
-        document.getElementById('tariff-reset').disabled = !tariffDefaultConfig;
-        document.getElementById('tariff-save').disabled = !tariffDefaultConfig;
+        updateTariffSaveState(false);
         tariffFields.forEach((field) => { field.disabled = !tariffDefaultConfig; });
         status.textContent = 'Tarifas listas';
       } catch (error) {
         status.textContent = 'No se pudieron leer las tarifas; nuevo intento en 5 s.';
         tariffConfigRetryTimer = window.setTimeout(() => {
           tariffConfigRetryTimer = null;
-          if (!document.hidden) loadTariffConfig();
+          if (!document.hidden && navigator.onLine) loadTariffConfig();
         }, 5000);
       } finally {
         tariffConfigLoading = false;
@@ -875,6 +947,7 @@
       )));
       if (!Object.keys(payload).length) {
         status.textContent = 'No hay cambios que aplicar.';
+        updateTariffSaveState(false);
         return;
       }
       const tariffFields = [
@@ -901,7 +974,7 @@
       } catch (error) {
         status.textContent = error.message;
       } finally {
-        saveButton.disabled = !tariffDefaultConfig;
+        updateTariffSaveState(false);
         resetButton.disabled = !tariffDefaultConfig;
         tariffFields.forEach((field) => { field.disabled = false; });
       }
@@ -972,13 +1045,13 @@
         document.getElementById('energy-note').textContent = 'No se pudo calcular la energía; reintentando en 15 s…';
         energyRetryTimer = window.setTimeout(() => {
           energyRetryTimer = null;
-          if (!document.hidden) updateEnergy();
+          if (!document.hidden && navigator.onLine) updateEnergy();
         }, 15000);
       } finally {
         energyRefreshInProgress = false;
         if (energyRefreshRequested) {
           energyRefreshRequested = false;
-          updateEnergy();
+          if (!document.hidden && navigator.onLine) updateEnergy();
         }
       }
     }
@@ -1093,7 +1166,7 @@
         note.textContent = 'No se pudo calcular el desglose diario; reintentando en 15 s…';
         dailyEnergyRetryTimer = window.setTimeout(() => {
           dailyEnergyRetryTimer = null;
-          if (!document.hidden) updateDailyEnergy();
+          if (!document.hidden && navigator.onLine) updateDailyEnergy();
         }, 15000);
       }
     }
@@ -1252,7 +1325,12 @@
     function setDashboardError(source, failed) {
       if (failed) dashboardErrors.add(source);
       else dashboardErrors.delete(source);
-      document.getElementById('error-banner').classList.toggle('visible', dashboardErrors.size > 0);
+      const banner = document.getElementById('error-banner');
+      const message = dashboardErrors.has('network')
+        ? 'Sin conexión de red. Los datos se actualizarán al recuperar la conexión.'
+        : 'No se pudieron actualizar los datos. Reintentando…';
+      if (banner.textContent !== message) banner.textContent = message;
+      banner.classList.toggle('visible', dashboardErrors.size > 0);
     }
 
     function refreshLiveStatus() {
@@ -1279,10 +1357,22 @@
         refreshInProgress = false;
         if (refreshRequested) {
           refreshRequested = false;
-          refresh();
+          if (!document.hidden && navigator.onLine) refresh();
         }
       }
     }
+
+    window.addEventListener('offline', () => setDashboardError('network', true));
+    window.addEventListener('online', () => {
+      setDashboardError('network', false);
+      if (document.hidden) return;
+      refresh();
+      updateEnergy();
+      updateDailyEnergy();
+      if (!simulatorDefaultConfig) loadSimulatorConfig();
+      if (!tariffDefaultConfig) loadTariffConfig();
+    });
+    if (!navigator.onLine) setDashboardError('network', true);
 
     document.querySelectorAll('[data-metric]').forEach((button) => button.addEventListener('click', () => {
       selectedMetric = button.dataset.metric;
@@ -1337,6 +1427,14 @@
     document.getElementById('sim-reset').addEventListener('click', resetSimulatorConfig);
     document.getElementById('tariff-save').addEventListener('click', saveTariffConfig);
     document.getElementById('tariff-reset').addEventListener('click', resetTariffConfig);
+    document.querySelectorAll('section[aria-label="Controles del simulador"] input, section[aria-label="Controles del simulador"] select').forEach((field) => {
+      field.addEventListener('input', updateSimulatorSaveState);
+      field.addEventListener('change', updateSimulatorSaveState);
+    });
+    document.querySelectorAll('section[aria-label="Configuración de tarifas energéticas"] input').forEach((field) => {
+      field.addEventListener('input', updateTariffSaveState);
+      field.addEventListener('change', updateTariffSaveState);
+    });
     document.getElementById('export-chart-png').addEventListener('click', () => {
       if (!latestReadings.length) return;
       const metric = selectedMetric;
@@ -1485,23 +1583,25 @@
     });
     updateChartControls();
     updateDailyControls();
-    refresh();
-    updateEnergy();
-    updateDailyEnergy();
+    if (navigator.onLine) {
+      refresh();
+      updateEnergy();
+      updateDailyEnergy();
+    }
     loadSimulatorConfig();
     loadTariffConfig();
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden) return;
+      if (document.hidden || !navigator.onLine) return;
       refresh();
       updateEnergy();
       updateDailyEnergy();
       if (!simulatorDefaultConfig) loadSimulatorConfig();
       if (!tariffDefaultConfig) loadTariffConfig();
     });
-    window.setInterval(() => { if (!document.hidden) updateEnergy(); }, 60000);
-    window.setInterval(() => { if (!document.hidden) updateDailyEnergy(); }, 300000);
+    window.setInterval(() => { if (!document.hidden && navigator.onLine) updateEnergy(); }, 60000);
+    window.setInterval(() => { if (!document.hidden && navigator.onLine) updateDailyEnergy(); }, 300000);
     window.setInterval(() => {
-      if (document.hidden) return;
+      if (document.hidden || !navigator.onLine) return;
       refreshLiveStatus()
         .then(() => setDashboardError('status', false))
         .catch(() => setDashboardError('status', true));

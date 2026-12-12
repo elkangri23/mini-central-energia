@@ -284,9 +284,10 @@ def make_readings(
     now = datetime.now(SIMULATOR_TIMEZONE)
     hour = now.hour + now.minute / 60 + now.second / 3600
     day_of_year = now.timetuple().tm_yday
+    days_in_year = datetime(now.year, 12, 31).timetuple().tm_yday
     latitude = math.radians(latitude_degrees)
-    declination = math.radians(23.44) * math.sin(2 * math.pi * (284 + day_of_year) / 365)
-    day_angle = 2 * math.pi * (day_of_year - 81) / 365
+    declination = math.radians(23.44) * math.sin(2 * math.pi * (284 + day_of_year) / days_in_year)
+    day_angle = 2 * math.pi * (day_of_year - 81) / days_in_year
     equation_of_time_minutes = (
         9.87 * math.sin(2 * day_angle)
         - 7.53 * math.cos(day_angle)
