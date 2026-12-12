@@ -10,6 +10,9 @@ import os
 import signal
 import sqlite3
 import threading
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -32,9 +35,19 @@ if not 1 <= HTTP_PORT <= 65535:
     raise ValueError("HTTP_PORT debe estar entre 1 y 65535")
 
 
+def finite_env_float(name: str, default: str) -> float:
+    try:
+        value = float(os.getenv(name, default))
+    except ValueError as error:
+        raise ValueError(f"{name} debe ser un número") from error
+    if not math.isfinite(value):
+        raise ValueError(f"{name} debe ser un número finito")
+    return value
+
+
 def nonnegative_env_seconds(name: str, default: str) -> float:
-    value = float(os.getenv(name, default))
-    if not math.isfinite(value) or value < 0:
+    value = finite_env_float(name, default)
+    if value < 0:
         raise ValueError(f"{name} debe ser un número finito no negativo de segundos")
     return value
 
@@ -42,20 +55,23 @@ def nonnegative_env_seconds(name: str, default: str) -> float:
 STALE_AFTER_SECONDS = int(os.getenv("STALE_AFTER_SECONDS", "20"))
 if STALE_AFTER_SECONDS <= 0:
     raise ValueError("STALE_AFTER_SECONDS debe ser un entero mayor que cero")
+SIMULATOR_PRESENCE_TIMEOUT_SECONDS = int(os.getenv("SIMULATOR_PRESENCE_TIMEOUT_SECONDS", "30"))
+if not 25 <= SIMULATOR_PRESENCE_TIMEOUT_SECONDS <= 3600:
+    raise ValueError("SIMULATOR_PRESENCE_TIMEOUT_SECONDS debe estar entre 25 y 3600 segundos")
 DELAYED_AFTER_SECONDS = nonnegative_env_seconds("DELAYED_AFTER_SECONDS", "5")
 FUTURE_TOLERANCE_SECONDS = nonnegative_env_seconds("FUTURE_TOLERANCE_SECONDS", "5")
-BATTERY_CAPACITY_KWH = min(1000.0, max(0.1, float(os.getenv("BATTERY_CAPACITY_KWH", "15"))))
-BATTERY_CHARGE_EFFICIENCY = min(1.0, max(0.1, float(os.getenv("BATTERY_CHARGE_EFFICIENCY", "0.95"))))
-BATTERY_DISCHARGE_EFFICIENCY = min(1.0, max(0.1, float(os.getenv("BATTERY_DISCHARGE_EFFICIENCY", "0.95"))))
-BATTERY_MIN_SOC_PERCENT = min(99.0, max(0.0, float(os.getenv("BATTERY_MIN_SOC_PERCENT", "8"))))
-BATTERY_MAX_SOC_PERCENT = min(100.0, max(1.0, float(os.getenv("BATTERY_MAX_SOC_PERCENT", "95"))))
+BATTERY_CAPACITY_KWH = min(1000.0, max(0.1, finite_env_float("BATTERY_CAPACITY_KWH", "15")))
+BATTERY_CHARGE_EFFICIENCY = min(1.0, max(0.1, finite_env_float("BATTERY_CHARGE_EFFICIENCY", "0.95")))
+BATTERY_DISCHARGE_EFFICIENCY = min(1.0, max(0.1, finite_env_float("BATTERY_DISCHARGE_EFFICIENCY", "0.95")))
+BATTERY_MIN_SOC_PERCENT = min(99.0, max(0.0, finite_env_float("BATTERY_MIN_SOC_PERCENT", "8")))
+BATTERY_MAX_SOC_PERCENT = min(100.0, max(1.0, finite_env_float("BATTERY_MAX_SOC_PERCENT", "95")))
 if BATTERY_MIN_SOC_PERCENT >= BATTERY_MAX_SOC_PERCENT:
     raise ValueError("BATTERY_MIN_SOC_PERCENT debe ser menor que BATTERY_MAX_SOC_PERCENT")
 
 
 def nonnegative_env_rate(name: str, default: str) -> float:
-    rate = float(os.getenv(name, default))
-    if not math.isfinite(rate) or not 0 <= rate <= 10:
+    rate = finite_env_float(name, default)
+    if not 0 <= rate <= 10:
         raise ValueError(f"{name} debe estar entre 0 y 10 €/kWh")
     return rate
 
@@ -70,7 +86,9 @@ TARIFF_SETTINGS = dict(TARIFF_DEFAULTS)
 TARIFF_HISTORY = [{"effective_at": "1970-01-01T00:00:00.000Z", **TARIFF_DEFAULTS}]
 _tariff_lock = threading.Lock()
 ENERGY_WINDOW_HOURS = 24
-MAX_ENERGY_GAP_SECONDS = 120
+MAX_ENERGY_GAP_SECONDS = int(os.getenv("MAX_ENERGY_GAP_SECONDS", "120"))
+if not 1 <= MAX_ENERGY_GAP_SECONDS <= 3600:
+    raise ValueError("MAX_ENERGY_GAP_SECONDS debe estar entre 1 y 3600 segundos")
 MAX_MQTT_PAYLOAD_BYTES = 4096
 ENERGY_TIMEZONE = ZoneInfo(os.getenv("SIMULATOR_TIMEZONE", "Europe/Madrid"))
 METRICS = {
@@ -86,6 +104,7 @@ DERIVED_METRICS = {
 }
 HISTORICAL_METRICS = {**METRICS, **DERIVED_METRICS}
 SIMULATOR_CONTROL_TOPIC = "energy/control/simulator"
+SIMULATOR_STATUS_TOPIC = "energy/status/simulator"
 SIMULATOR_CONTROL = {
     "paused": False,
     "battery_capacity_kwh": BATTERY_CAPACITY_KWH,
@@ -95,12 +114,13 @@ SIMULATOR_CONTROL = {
     "battery_max_soc_percent": BATTERY_MAX_SOC_PERCENT,
     "duplicate_every": min(10000, max(0, int(os.getenv("SIMULATOR_DUPLICATE_EVERY", "0")))),
     "delay_every": min(10000, max(0, int(os.getenv("SIMULATOR_DELAY_EVERY", "0")))),
-    "delay_seconds": min(300.0, max(0.0, float(os.getenv("SIMULATOR_DELAY_SECONDS", "8")))),
+    "delay_seconds": min(300.0, max(0.0, finite_env_float("SIMULATOR_DELAY_SECONDS", "8"))),
     "invalid_every": min(10000, max(0, int(os.getenv("SIMULATOR_INVALID_EVERY", "0")))),
     "invalid_kind": os.getenv("SIMULATOR_INVALID_KIND", "unit"),
-    "solar_peak_kw": min(30.0, max(0.0, float(os.getenv("SIMULATOR_SOLAR_PEAK_KW", "5.2")))),
-    "consumption_scale": min(10.0, max(0.1, float(os.getenv("SIMULATOR_CONSUMPTION_SCALE", "1.0")))),
-    "latitude": min(90.0, max(-90.0, float(os.getenv("SIMULATOR_LATITUDE", "40.4168")))),
+    "solar_peak_kw": min(30.0, max(0.0, finite_env_float("SIMULATOR_SOLAR_PEAK_KW", "5.2"))),
+    "consumption_scale": min(10.0, max(0.1, finite_env_float("SIMULATOR_CONSUMPTION_SCALE", "1.0"))),
+    "latitude": min(90.0, max(-90.0, finite_env_float("SIMULATOR_LATITUDE", "40.4168"))),
+    "longitude": min(180.0, max(-180.0, finite_env_float("SIMULATOR_LONGITUDE", "-3.7038"))),
 }
 if SIMULATOR_CONTROL["invalid_kind"] not in ("unit", "range"):
     raise ValueError("SIMULATOR_INVALID_KIND debe ser 'unit' o 'range'")
@@ -110,6 +130,43 @@ _simulator_config_update_lock = threading.Lock()
 _mqtt_client = None
 _mqtt_connected = False
 _mqtt_lock = threading.Lock()
+_mqtt_connection_notice_lock = threading.Lock()
+_mqtt_last_connection_notice = None
+_mqtt_subscription_lock = threading.Lock()
+_mqtt_pending_subscriptions = {}
+_mqtt_subscription_states = {}
+_simulator_status_lock = threading.Lock()
+_simulator_connected = False
+_simulator_last_seen = None
+_simulator_status_received_monotonic = None
+_simulator_control_subscription_status = "desconocida"
+
+
+def simulator_presence_snapshot() -> dict:
+    with _simulator_status_lock:
+        connected = _simulator_connected
+        last_seen = _simulator_last_seen
+        received_monotonic = _simulator_status_received_monotonic
+        control_subscription = _simulator_control_subscription_status
+    wall_age = None
+    if last_seen is not None:
+        wall_age = max(0.0, (datetime.now(timezone.utc) - datetime.fromisoformat(last_seen.replace("Z", "+00:00"))).total_seconds())
+    local_age = max(0.0, time.monotonic() - received_monotonic) if received_monotonic is not None else None
+    if wall_age is None:
+        age = local_age
+    elif local_age is None:
+        age = wall_age
+    else:
+        age = max(wall_age, local_age)
+    presence_is_current = connected and age is not None and age <= SIMULATOR_PRESENCE_TIMEOUT_SECONDS
+    return {
+        "simulator_connected": presence_is_current,
+        "simulator_last_seen": last_seen,
+        "simulator_status_age_seconds": round(age, 1) if age is not None else None,
+        "simulator_status_timeout_seconds": SIMULATOR_PRESENCE_TIMEOUT_SECONDS,
+        "simulator_control_subscription": control_subscription if presence_is_current else "desconocida",
+        "simulator_last_control_subscription": control_subscription,
+    }
 
 
 def current_battery_capacity_kwh() -> float:
@@ -177,8 +234,18 @@ def connect_database() -> sqlite3.Connection:
     return connection
 
 
+@contextmanager
+def database_connection() -> Iterator[sqlite3.Connection]:
+    connection = connect_database()
+    try:
+        with connection:
+            yield connection
+    finally:
+        connection.close()
+
+
 def initialize_database() -> None:
-    with connect_database() as connection:
+    with database_connection() as connection:
         connection.execute("PRAGMA journal_mode=WAL")
         connection.execute(
             """CREATE TABLE IF NOT EXISTS readings (
@@ -245,7 +312,7 @@ def initialize_database() -> None:
                 print(f"Ingestor: tarifas guardadas no válidas ({error}); se usarán las iniciales", flush=True)
         baseline_at = first_reading["timestamp"] if first_reading and first_reading["timestamp"] else datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
         baseline = {"effective_at": baseline_at, **current_tariff}
-        with connect_database() as connection:
+        with database_connection() as connection:
             connection.execute(
                 "INSERT INTO tariff_history(effective_at, import_eur_kwh, export_eur_kwh) VALUES(?, ?, ?)",
                 (baseline["effective_at"], baseline["import_eur_kwh"], baseline["export_eur_kwh"]),
@@ -258,7 +325,7 @@ def initialize_database() -> None:
 
 
 def persist_simulator_config(config: dict) -> None:
-    with connect_database() as connection:
+    with database_connection() as connection:
         connection.execute(
             """INSERT INTO app_settings(setting_key, setting_value) VALUES('simulator_control', ?)
                ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value""",
@@ -298,7 +365,7 @@ def get_tariff_config() -> dict:
 
 
 def persist_tariff_config(tariff: dict) -> dict:
-    with connect_database() as connection:
+    with database_connection() as connection:
         now = datetime.now(timezone.utc)
         previous = connection.execute(
             "SELECT effective_at FROM tariff_history ORDER BY effective_at DESC, id DESC LIMIT 1"
@@ -382,7 +449,7 @@ def store_message(topic: str, raw_payload: bytes) -> tuple[bool, float]:
     if signed_delay_seconds < -FUTURE_TOLERANCE_SECONDS:
         raise ValueError("timestamp está demasiado adelantado respecto al reloj del ingestor")
     delay_seconds = max(0.0, signed_delay_seconds)
-    with connect_database() as connection:
+    with database_connection() as connection:
         cursor = connection.execute(
             """INSERT OR IGNORE INTO readings
                (event_id, metric, value, unit, source, timestamp, received_at)
@@ -392,18 +459,66 @@ def store_message(topic: str, raw_payload: bytes) -> tuple[bool, float]:
     return cursor.rowcount == 1, delay_seconds
 
 
+def publish_current_simulator_config(client):
+    with _simulator_config_update_lock:
+        with _simulator_control_lock:
+            config = dict(SIMULATOR_CONTROL)
+        return client.publish(SIMULATOR_CONTROL_TOPIC, json.dumps(config), qos=1, retain=True)
+
+
+def log_mqtt_connection_state(state: str, message: str) -> None:
+    global _mqtt_last_connection_notice
+    with _mqtt_connection_notice_lock:
+        if state == _mqtt_last_connection_notice:
+            return
+        _mqtt_last_connection_notice = state
+    print(message, flush=True)
+
+
+def subscribe_mqtt_topic(client, topic: str) -> None:
+    with _mqtt_subscription_lock:
+        _mqtt_subscription_states[topic] = "pendiente"
+    result, message_id = client.subscribe(topic, qos=1)
+    if result != mqtt.MQTT_ERR_SUCCESS:
+        with _mqtt_subscription_lock:
+            _mqtt_subscription_states[topic] = f"error al solicitar ({result})"
+        print(f"MQTT: no se pudo solicitar la suscripción a {topic} ({result})", flush=True)
+        return
+    with _mqtt_subscription_lock:
+        _mqtt_pending_subscriptions[message_id] = topic
+
+
+def mqtt_on_subscribe(client, userdata, message_id, reason_codes, properties) -> None:
+    with _mqtt_subscription_lock:
+        topic = _mqtt_pending_subscriptions.pop(message_id, None)
+    if topic is None:
+        return
+    failures = [str(reason) for reason in reason_codes if reason.is_failure]
+    if failures:
+        with _mqtt_subscription_lock:
+            _mqtt_subscription_states[topic] = f"rechazada ({', '.join(failures)})"
+        print(f"MQTT: el broker rechazó la suscripción a {topic} ({', '.join(failures)})", flush=True)
+    else:
+        with _mqtt_subscription_lock:
+            _mqtt_subscription_states[topic] = "aceptada"
+
+
+def mqtt_subscription_snapshot() -> dict:
+    with _mqtt_subscription_lock:
+        return dict(_mqtt_subscription_states)
+
+
 def mqtt_on_connect(client, userdata, flags, reason_code, properties) -> None:
     global _mqtt_connected
     with _mqtt_lock:
         _mqtt_connected = not reason_code.is_failure
     if reason_code.is_failure:
-        print(f"MQTT: conexión rechazada ({reason_code})", flush=True)
+        log_mqtt_connection_state("desconectado", f"MQTT: conexión rechazada ({reason_code})")
         return
-    print("MQTT: conectado al broker", flush=True)
-    client.subscribe("energy/+", qos=1)
-    with _simulator_control_lock:
-        control = dict(SIMULATOR_CONTROL)
-    publish_info = client.publish(SIMULATOR_CONTROL_TOPIC, json.dumps(control), qos=1, retain=True)
+    log_mqtt_connection_state("conectado", "MQTT: conectado al broker")
+    subscribe_mqtt_topic(client, "energy/+")
+    subscribe_mqtt_topic(client, SIMULATOR_STATUS_TOPIC)
+    publish_info = publish_current_simulator_config(client)
     if publish_info.rc != mqtt.MQTT_ERR_SUCCESS:
         print(f"MQTT: no se pudo publicar la configuración del simulador ({publish_info.rc})", flush=True)
 
@@ -412,7 +527,10 @@ def mqtt_on_disconnect(client, userdata, disconnect_flags, reason_code, properti
     global _mqtt_connected
     with _mqtt_lock:
         _mqtt_connected = False
-    print(f"MQTT: conexión interrumpida ({reason_code})", flush=True)
+    with _mqtt_subscription_lock:
+        _mqtt_pending_subscriptions.clear()
+        _mqtt_subscription_states.clear()
+    log_mqtt_connection_state("desconectado", f"MQTT: conexión interrumpida ({reason_code})")
 
 
 def acknowledge_message(client, message) -> None:
@@ -424,6 +542,36 @@ def acknowledge_message(client, message) -> None:
 
 
 def mqtt_on_message(client, userdata, message) -> None:
+    global _simulator_connected, _simulator_last_seen, _simulator_status_received_monotonic
+    global _simulator_control_subscription_status
+    if message.topic == SIMULATOR_STATUS_TOPIC:
+        try:
+            if len(message.payload) > MAX_MQTT_PAYLOAD_BYTES:
+                raise ValueError(f"el mensaje supera el límite de {MAX_MQTT_PAYLOAD_BYTES} bytes")
+            payload = json.loads(message.payload.decode("utf-8"))
+            if not isinstance(payload, dict) or not isinstance(payload.get("online"), bool):
+                raise ValueError("el estado del simulador debe incluir online como booleano")
+            control_subscription = payload.get("control_subscription", "desconocida")
+            if control_subscription not in ("desconocida", "pendiente", "aceptada", "rechazada", "error"):
+                control_subscription = "desconocida"
+            if payload["online"]:
+                last_seen = normalize_timestamp(payload.get("updated_at"))
+            elif payload.get("updated_at") is not None:
+                last_seen = normalize_timestamp(payload["updated_at"])
+            else:
+                last_seen = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+            last_seen_time = datetime.fromisoformat(last_seen.replace("Z", "+00:00"))
+            if (last_seen_time - datetime.now(timezone.utc)).total_seconds() > FUTURE_TOLERANCE_SECONDS:
+                raise ValueError("updated_at está demasiado adelantado respecto al reloj del ingestor")
+            with _simulator_status_lock:
+                _simulator_connected = payload["online"]
+                _simulator_last_seen = last_seen
+                _simulator_status_received_monotonic = time.monotonic()
+                _simulator_control_subscription_status = control_subscription
+        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError, TypeError, ValueError) as error:
+            print(f"MQTT: estado del simulador descartado ({error})", flush=True)
+        acknowledge_message(client, message)
+        return
     INGESTION_STATS.message_received()
     try:
         inserted, delay_seconds = store_message(message.topic, message.payload)
@@ -441,7 +589,7 @@ def mqtt_on_message(client, userdata, message) -> None:
         acknowledge_message(client, message)
 
 
-def query_readings(metric: str, hours: int, limit: int) -> list[dict]:
+def query_readings(metric: str, hours: int, limit: int) -> tuple[list[dict], int]:
     # All stored timestamps are canonical UTC strings, so the ISO comparison sorts correctly.
     cutoff = datetime.fromtimestamp(datetime.now(timezone.utc).timestamp() - hours * 3600, timezone.utc)
     cutoff_iso = cutoff.isoformat(timespec="milliseconds").replace("+00:00", "Z")
@@ -472,13 +620,16 @@ def query_readings(metric: str, hours: int, limit: int) -> list[dict]:
         raw_query = """SELECT event_id, metric, value, unit, source, timestamp
                      FROM readings WHERE metric = ? AND timestamp >= ?"""
         raw_params = (metric, cutoff_iso)
-    with connect_database() as connection:
+    with database_connection() as connection:
         if limit <= 1:
             rows = connection.execute(
-                f"SELECT * FROM ({raw_query}) ORDER BY timestamp DESC, event_id DESC LIMIT 1",
+                f"""WITH raw AS ({raw_query}), counted AS (
+                     SELECT *, COUNT(*) OVER () AS total FROM raw
+                   )
+                   SELECT * FROM counted ORDER BY timestamp DESC, event_id DESC LIMIT 1""",
                 raw_params,
             ).fetchall()
-        else:
+        elif limit <= 3:
             rows = connection.execute(
                 f"""WITH raw AS ({raw_query}), numbered AS (
                      SELECT event_id, metric, value, unit, source, timestamp,
@@ -486,7 +637,7 @@ def query_readings(metric: str, hours: int, limit: int) -> list[dict]:
                             COUNT(*) OVER () AS total
                      FROM raw
                    ), bucketed AS (
-                     SELECT event_id, metric, value, unit, source, timestamp, sequence,
+                     SELECT event_id, metric, value, unit, source, timestamp, sequence, total,
                             ROW_NUMBER() OVER (
                               PARTITION BY CASE
                                 WHEN total <= ? THEN sequence
@@ -496,12 +647,45 @@ def query_readings(metric: str, hours: int, limit: int) -> list[dict]:
                             ) AS bucket_position
                      FROM numbered
                    )
-                   SELECT event_id, metric, value, unit, source, timestamp FROM bucketed
+                   SELECT event_id, metric, value, unit, source, timestamp, total FROM bucketed
                    WHERE bucket_position = 1
                    ORDER BY timestamp ASC, event_id ASC""",
                 (*raw_params, limit, limit),
             ).fetchall()
-    return [dict(row) for row in rows]
+        else:
+            bucket_count = max(1, (limit - 2) // 2)
+            rows = connection.execute(
+                f"""WITH raw AS ({raw_query}), numbered AS (
+                     SELECT event_id, metric, value, unit, source, timestamp,
+                            ROW_NUMBER() OVER (ORDER BY timestamp ASC, event_id ASC) AS sequence,
+                            COUNT(*) OVER () AS total
+                     FROM raw
+                   ), grouped AS (
+                     SELECT event_id, metric, value, unit, source, timestamp, sequence, total,
+                            CASE
+                              WHEN total <= ? THEN sequence
+                              ELSE CAST((sequence - 1) * (? - 1) / (total - 1) AS INTEGER)
+                            END AS bucket
+                     FROM numbered
+                   ), ranked AS (
+                     SELECT event_id, metric, value, unit, source, timestamp, sequence, total,
+                            ROW_NUMBER() OVER (PARTITION BY bucket ORDER BY value ASC, sequence ASC) AS minimum_position,
+                            ROW_NUMBER() OVER (PARTITION BY bucket ORDER BY value DESC, sequence ASC) AS maximum_position
+                     FROM grouped
+                   )
+                   SELECT event_id, metric, value, unit, source, timestamp, total FROM ranked
+                   WHERE total <= ? OR sequence = 1 OR sequence = total
+                      OR minimum_position = 1 OR maximum_position = 1
+                   ORDER BY timestamp ASC, event_id ASC""",
+                (*raw_params, limit, bucket_count, limit),
+            ).fetchall()
+    readings = []
+    total_count = 0
+    for row in rows:
+        reading = dict(row)
+        total_count = int(reading.pop("total", 0))
+        readings.append(reading)
+    return readings, total_count
 
 
 def split_balance_energy(start_kw: float, end_kw: float, duration_seconds: float) -> tuple[float, float]:
@@ -567,7 +751,7 @@ def calculate_energy(metric: str, tariff_history: list[dict] | None = None) -> d
     query_start = cutoff - timedelta(seconds=MAX_ENERGY_GAP_SECONDS)
     query_start_iso = query_start.isoformat(timespec="milliseconds").replace("+00:00", "Z")
     now_iso = now.isoformat(timespec="milliseconds").replace("+00:00", "Z")
-    with connect_database() as connection:
+    with database_connection() as connection:
         if metric == "balance":
             rows = connection.execute(
                 """SELECT p.timestamp, p.value - c.value AS value
@@ -687,7 +871,7 @@ def calculate_daily_energy(days: int = 7) -> dict:
             },
         })
 
-    with connect_database() as connection:
+    with database_connection() as connection:
         for metric in ("production", "consumption", "balance"):
             if metric == "balance":
                 cursor = connection.execute(
@@ -797,6 +981,10 @@ def calculate_daily_energy(days: int = 7) -> dict:
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
+    def send_response(self, code: int, message: str | None = None) -> None:
+        self.response_started = True
+        super().send_response(code, message)
+
     def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
         self.close_connection = True
         try:
@@ -824,6 +1012,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
+        if status == HTTPStatus.SERVICE_UNAVAILABLE:
+            self.send_header("Retry-After", "5")
         self.end_headers()
         self.wfile.write(body)
 
@@ -835,6 +1025,19 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return None
 
     def do_GET(self) -> None:
+        self.response_started = False
+        try:
+            self.dispatch_get()
+        except (sqlite3.Error, OSError) as error:
+            print(f"HTTP: no se pudo completar GET {self.path}: {error}", flush=True)
+            if getattr(self, "response_started", False):
+                return
+            try:
+                self.send_json({"error": "El servicio de datos no está disponible temporalmente"}, 503)
+            except OSError:
+                pass
+
+    def dispatch_get(self) -> None:
         parsed = self.parsed_request_url()
         if parsed is None:
             return
@@ -913,7 +1116,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                             TARIFF_SETTINGS.update(tariff)
                             TARIFF_HISTORY.append(change)
                 except (sqlite3.Error, OSError) as error:
-                    self.send_json({"error": f"No se pudieron guardar las tarifas ({error})"}, 503)
+                    print(f"HTTP: no se pudieron guardar las tarifas: {error}", flush=True)
+                    self.send_json({"error": "No se pudieron guardar las tarifas temporalmente"}, 503)
                     return
                 self.send_json({"ok": True, **get_tariff_config()}, 202 if changed else 200)
                 return
@@ -922,7 +1126,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 try:
                     persist_simulator_config(config)
                 except (sqlite3.Error, OSError) as error:
-                    self.send_json({"error": f"No se pudo guardar la configuración ({error})"}, 503)
+                    print(f"HTTP: no se pudo guardar la configuración del simulador: {error}", flush=True)
+                    self.send_json({"error": "No se pudo guardar la configuración temporalmente"}, 503)
                     return
                 with _simulator_control_lock:
                     SIMULATOR_CONTROL.update(config)
@@ -930,17 +1135,17 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.send_json({"error": str(error)}, 400)
             return
         with _mqtt_lock:
-            connected = _mqtt_connected
-        applied = False
+            client = _mqtt_client if _mqtt_connected else None
+        publish_queued = False
         publish_error = None
-        if connected and _mqtt_client is not None:
-            publish_info = _mqtt_client.publish(SIMULATOR_CONTROL_TOPIC, json.dumps(config), qos=1, retain=True)
-            applied = publish_info.rc == mqtt.MQTT_ERR_SUCCESS
-            if not applied:
-                publish_error = f"No se pudo publicar todavía ({publish_info.rc}); se enviará al reconectar"
+        if client is not None:
+            publish_info = publish_current_simulator_config(client)
+            publish_queued = publish_info.rc == mqtt.MQTT_ERR_SUCCESS
+            if not publish_queued:
+                publish_error = f"No se pudo encolar la publicación MQTT ({publish_info.rc}); se intentará al reconectar"
         else:
-            publish_error = "Se enviará al reconectar el broker MQTT"
-        self.send_json({"ok": True, "applied": applied, "config": config, "message": publish_error}, 202)
+            publish_error = "Broker desconectado; se enviará al reconectar"
+        self.send_json({"ok": True, "publish_queued": publish_queued, "config": config, "message": publish_error}, 202)
 
     def simulator_config_payload(self) -> dict:
         with _simulator_control_lock:
@@ -948,6 +1153,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         config["defaults"] = dict(SIMULATOR_DEFAULT_CONTROL)
         with _mqtt_lock:
             config["mqtt_connected"] = _mqtt_connected
+        config.update(simulator_presence_snapshot())
         return config
 
     @staticmethod
@@ -958,7 +1164,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             "paused", "battery_capacity_kwh", "battery_charge_efficiency", "battery_discharge_efficiency",
             "battery_min_soc_percent", "battery_max_soc_percent",
             "duplicate_every", "delay_every", "delay_seconds", "invalid_every", "invalid_kind",
-            "solar_peak_kw", "consumption_scale", "latitude",
+            "solar_peak_kw", "consumption_scale", "latitude", "longitude",
         }
         unknown = set(payload) - allowed
         if unknown:
@@ -995,6 +1201,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             ("solar_peak_kw", 0, 30),
             ("consumption_scale", 0.1, 10),
             ("latitude", -90, 90),
+            ("longitude", -180, 180),
         ):
             if key in payload:
                 value = payload[key]
@@ -1017,23 +1224,34 @@ class DashboardHandler(BaseHTTPRequestHandler):
         return config
 
     def health_payload(self) -> None:
-        try:
-            with connect_database() as connection:
-                connection.execute("SELECT 1").fetchone()
-        except (sqlite3.Error, OSError) as error:
-            self.send_json({"status": "unhealthy", "database": "unavailable", "detail": str(error)}, 503)
-            return
         with _mqtt_lock:
             broker_connected = _mqtt_connected
+        service_status = {
+            "mqtt_connected": broker_connected,
+            "mqtt_subscriptions": mqtt_subscription_snapshot(),
+            **simulator_presence_snapshot(),
+        }
+        try:
+            with database_connection() as connection:
+                connection.execute("SELECT 1").fetchone()
+        except (sqlite3.Error, OSError) as error:
+            print(f"HTTP: health check no disponible porque SQLite falló: {error}", flush=True)
+            self.send_json({
+                "status": "unhealthy",
+                "database": "unavailable",
+                "error": "La base de datos no está disponible temporalmente",
+                **service_status,
+            }, 503)
+            return
         self.send_json({
             "status": "ok",
             "database": "ok",
-            "mqtt_connected": broker_connected,
+            **service_status,
         })
 
     def status_payload(self) -> dict:
         now = datetime.now(timezone.utc)
-        with connect_database() as connection:
+        with database_connection() as connection:
             rows = []
             for metric in METRICS:
                 row = connection.execute(
@@ -1067,6 +1285,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             battery_max_soc_percent = SIMULATOR_CONTROL["battery_max_soc_percent"]
         return {
             "mqtt_connected": connected,
+            "mqtt_subscriptions": mqtt_subscription_snapshot(),
+            **simulator_presence_snapshot(),
             "simulator_paused": simulator_paused,
             "battery_capacity_kwh": current_battery_capacity_kwh(),
             "battery_min_soc_percent": battery_min_soc_percent,
@@ -1074,6 +1294,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             "sources": sources,
             "ingestion": INGESTION_STATS.snapshot(),
             "stale_after_seconds": STALE_AFTER_SECONDS,
+            "timezone": str(ENERGY_TIMEZONE),
             "server_time": now.isoformat(timespec="seconds").replace("+00:00", "Z"),
         }
 
@@ -1240,7 +1461,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
         except ValueError:
             self.send_json({"error": "limit debe ser un número entero"}, 400)
             return
-        self.send_json({"metric": metric, "hours": hours, "readings": query_readings(metric, hours, limit)})
+        readings, total_count = query_readings(metric, hours, limit)
+        self.send_json({
+            "metric": metric,
+            "hours": hours,
+            "limit": limit,
+            "total_count": total_count,
+            "sampled": total_count > len(readings),
+            "readings": readings,
+        })
 
     def export_csv(self, query: dict) -> None:
         metric = query.get("metric", [""])[0]
@@ -1262,17 +1491,26 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
         period = "completo" if all_history else f"{hours}h"
         filename = f"historico-{metric}-{period}-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}Z.csv"
+        chunks = self.csv_chunks(metric, hours, all_history)
+        try:
+            first_chunk = next(chunks)
+        except (sqlite3.Error, OSError):
+            chunks.close()
+            self.send_json({"error": "No se pudo preparar la exportación CSV"}, 503)
+            return
         self.send_response(200)
         self.send_header("Content-Type", "text/csv; charset=utf-8")
         self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
         self.send_header("Connection", "close")
         self.end_headers()
-        chunks = self.csv_chunks(metric, hours, all_history)
         try:
+            self.wfile.write(first_chunk)
             for chunk in chunks:
                 self.wfile.write(chunk)
-        except (BrokenPipeError, ConnectionResetError):
-            pass
+        except sqlite3.Error as error:
+            print(f"HTTP: error durante la exportación CSV de {metric}: {error}", flush=True)
+        except OSError as error:
+            print(f"HTTP: conexión interrumpida durante la exportación CSV de {metric}: {error}", flush=True)
         finally:
             chunks.close()
 
@@ -1286,9 +1524,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
             output = io.StringIO(newline="")
             writer = csv.writer(output, delimiter=";", lineterminator="\r\n")
             writer.writerow(["Identificador", "Magnitud", "Valor", "Unidad", "Origen", "Fecha y hora (UTC)"])
-            yield ("\ufeff" + output.getvalue()).encode("utf-8")
-            output.seek(0)
-            output.truncate(0)
             if metric in ("balance", "grid_import", "grid_export"):
                 value_expression = {
                     "balance": "p.value - c.value",
@@ -1333,6 +1568,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
                            WHERE metric = ? AND timestamp >= ? ORDER BY timestamp ASC, event_id ASC""",
                         (metric, cutoff_iso),
                     )
+            yield ("\ufeff" + output.getvalue()).encode("utf-8")
+            output.seek(0)
+            output.truncate(0)
             while rows := cursor.fetchmany(500):
                 for reading in rows:
                     writer.writerow([
@@ -1384,6 +1622,7 @@ def main() -> None:
     client.on_connect = mqtt_on_connect
     client.on_disconnect = mqtt_on_disconnect
     client.on_message = mqtt_on_message
+    client.on_subscribe = mqtt_on_subscribe
     client.connect_async(MQTT_HOST, MQTT_PORT, keepalive=60)
     client.loop_start()
     server = ThreadingHTTPServer(("0.0.0.0", HTTP_PORT), DashboardHandler)

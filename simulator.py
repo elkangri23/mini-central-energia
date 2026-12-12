@@ -22,30 +22,54 @@ MQTT_HOST = os.getenv("MQTT_HOST", "localhost")
 MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
 if not 1 <= MQTT_PORT <= 65535:
     raise ValueError("MQTT_PORT debe estar entre 1 y 65535")
-SIMULATOR_INTERVAL_SECONDS = float(os.getenv("SIMULATOR_INTERVAL_SECONDS", "3"))
-if not math.isfinite(SIMULATOR_INTERVAL_SECONDS):
-    raise ValueError("SIMULATOR_INTERVAL_SECONDS debe ser un valor finito")
-INTERVAL = max(1.0, SIMULATOR_INTERVAL_SECONDS)
-BATTERY_CAPACITY_KWH = min(1000.0, max(0.1, float(os.getenv("BATTERY_CAPACITY_KWH", "15"))))
-BATTERY_CHARGE_EFFICIENCY = min(1.0, max(0.1, float(os.getenv("BATTERY_CHARGE_EFFICIENCY", "0.95"))))
-BATTERY_DISCHARGE_EFFICIENCY = min(1.0, max(0.1, float(os.getenv("BATTERY_DISCHARGE_EFFICIENCY", "0.95"))))
-BATTERY_MIN_SOC_PERCENT = min(99.0, max(0.0, float(os.getenv("BATTERY_MIN_SOC_PERCENT", "8"))))
-BATTERY_MAX_SOC_PERCENT = min(100.0, max(1.0, float(os.getenv("BATTERY_MAX_SOC_PERCENT", "95"))))
+
+
+def finite_env_float(name: str, default: str) -> float:
+    try:
+        value = float(os.getenv(name, default))
+    except ValueError as error:
+        raise ValueError(f"{name} debe ser un número") from error
+    if not math.isfinite(value):
+        raise ValueError(f"{name} debe ser un número finito")
+    return value
+
+
+SIMULATOR_INTERVAL_SECONDS = finite_env_float("SIMULATOR_INTERVAL_SECONDS", "3")
+if not 1 <= SIMULATOR_INTERVAL_SECONDS <= 86400:
+    raise ValueError("SIMULATOR_INTERVAL_SECONDS debe estar entre 1 y 86400 segundos")
+INTERVAL = SIMULATOR_INTERVAL_SECONDS
+BATTERY_CAPACITY_KWH = min(1000.0, max(0.1, finite_env_float("BATTERY_CAPACITY_KWH", "15")))
+BATTERY_CHARGE_EFFICIENCY = min(1.0, max(0.1, finite_env_float("BATTERY_CHARGE_EFFICIENCY", "0.95")))
+BATTERY_DISCHARGE_EFFICIENCY = min(1.0, max(0.1, finite_env_float("BATTERY_DISCHARGE_EFFICIENCY", "0.95")))
+BATTERY_MIN_SOC_PERCENT = min(99.0, max(0.0, finite_env_float("BATTERY_MIN_SOC_PERCENT", "8")))
+BATTERY_MAX_SOC_PERCENT = min(100.0, max(1.0, finite_env_float("BATTERY_MAX_SOC_PERCENT", "95")))
 if BATTERY_MIN_SOC_PERCENT >= BATTERY_MAX_SOC_PERCENT:
     raise ValueError("BATTERY_MIN_SOC_PERCENT debe ser menor que BATTERY_MAX_SOC_PERCENT")
 DUPLICATE_EVERY = min(10000, max(0, int(os.getenv("SIMULATOR_DUPLICATE_EVERY", "0"))))
 DELAY_EVERY = min(10000, max(0, int(os.getenv("SIMULATOR_DELAY_EVERY", "0"))))
-DELAY_SECONDS = min(300.0, max(0.0, float(os.getenv("SIMULATOR_DELAY_SECONDS", "8"))))
+DELAY_SECONDS = min(300.0, max(0.0, finite_env_float("SIMULATOR_DELAY_SECONDS", "8")))
 INVALID_EVERY = min(10000, max(0, int(os.getenv("SIMULATOR_INVALID_EVERY", "0"))))
 INVALID_KIND = os.getenv("SIMULATOR_INVALID_KIND", "unit")
 if INVALID_KIND not in ("unit", "range"):
     raise ValueError("SIMULATOR_INVALID_KIND debe ser 'unit' o 'range'")
 SIMULATOR_TIMEZONE = ZoneInfo(os.getenv("SIMULATOR_TIMEZONE", "Europe/Madrid"))
-SIMULATOR_LATITUDE = min(90.0, max(-90.0, float(os.getenv("SIMULATOR_LATITUDE", "40.4168"))))
-SIMULATOR_SOLAR_PEAK_KW = min(30.0, max(0.0, float(os.getenv("SIMULATOR_SOLAR_PEAK_KW", "5.2"))))
-SIMULATOR_CONSUMPTION_SCALE = min(10.0, max(0.1, float(os.getenv("SIMULATOR_CONSUMPTION_SCALE", "1.0"))))
+SIMULATOR_LATITUDE = min(90.0, max(-90.0, finite_env_float("SIMULATOR_LATITUDE", "40.4168")))
+SIMULATOR_LONGITUDE = min(180.0, max(-180.0, finite_env_float("SIMULATOR_LONGITUDE", "-3.7038")))
+SIMULATOR_SOLAR_PEAK_KW = min(30.0, max(0.0, finite_env_float("SIMULATOR_SOLAR_PEAK_KW", "5.2")))
+SIMULATOR_CONSUMPTION_SCALE = min(10.0, max(0.1, finite_env_float("SIMULATOR_CONSUMPTION_SCALE", "1.0")))
+SIMULATOR_INITIAL_BATTERY_PERCENT = min(100.0, max(0.0, finite_env_float("SIMULATOR_INITIAL_BATTERY_PERCENT", "64")))
 STATE_PATH = Path(os.getenv("SIMULATOR_STATE_PATH", "data/simulator-state.json"))
+cloud_cover_level = 0.82
+household_variation = 0.0
 CONTROL_TOPIC = "energy/control/simulator"
+STATUS_TOPIC = "energy/status/simulator"
+PRESENCE_INTERVAL_SECONDS = 10.0
+MAX_CONTROL_PAYLOAD_BYTES = 4096
+presence_publish_lock = threading.Lock()
+presence_publish_failed = False
+subscription_lock = threading.Lock()
+pending_subscriptions = {}
+control_subscription_state = "desconocida"
 TOPICS = {
     "production": ("energy/production", "kW"),
     "consumption": ("energy/consumption", "kW"),
@@ -53,6 +77,8 @@ TOPICS = {
 }
 connected = False
 shutdown_requested = threading.Event()
+connection_notice_lock = threading.Lock()
+last_connection_notice = None
 control_lock = threading.Lock()
 control = {
     "paused": False,
@@ -69,21 +95,92 @@ control = {
     "solar_peak_kw": SIMULATOR_SOLAR_PEAK_KW,
     "consumption_scale": SIMULATOR_CONSUMPTION_SCALE,
     "latitude": SIMULATOR_LATITUDE,
+    "longitude": SIMULATOR_LONGITUDE,
 }
+
+
+def publish_presence(client, online: bool):
+    global presence_publish_failed
+    with subscription_lock:
+        subscription_state = control_subscription_state
+    payload = {
+        "online": online,
+        "control_subscription": subscription_state,
+        "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+    }
+    info = client.publish(STATUS_TOPIC, json.dumps(payload), qos=1, retain=True)
+    failed = info.rc != mqtt.MQTT_ERR_SUCCESS
+    with presence_publish_lock:
+        if failed and not presence_publish_failed:
+            print(f"Simulador: no se pudo encolar el estado de conexión ({info.rc})", flush=True)
+        elif not failed and presence_publish_failed:
+            print("Simulador: publicación del estado de conexión recuperada", flush=True)
+        presence_publish_failed = failed
+    return info
+
+
+def log_mqtt_connection_state(state: str, message: str) -> None:
+    global last_connection_notice
+    with connection_notice_lock:
+        if state == last_connection_notice:
+            return
+        last_connection_notice = state
+    print(message, flush=True)
+
+
+def presence_heartbeat(client) -> None:
+    while not shutdown_requested.wait(PRESENCE_INTERVAL_SECONDS):
+        if connected:
+            publish_presence(client, True)
+
+
+def subscribe_control_topic(client) -> None:
+    global control_subscription_state
+    with subscription_lock:
+        control_subscription_state = "pendiente"
+    result, message_id = client.subscribe(CONTROL_TOPIC, qos=1)
+    if result != mqtt.MQTT_ERR_SUCCESS:
+        with subscription_lock:
+            control_subscription_state = "error"
+        print(f"Simulador: no se pudo solicitar la suscripción a los controles ({result})", flush=True)
+        return
+    with subscription_lock:
+        pending_subscriptions[message_id] = CONTROL_TOPIC
+
+
+def on_subscribe(client, userdata, message_id, reason_codes, properties) -> None:
+    global control_subscription_state
+    with subscription_lock:
+        topic = pending_subscriptions.pop(message_id, None)
+    if topic is None:
+        return
+    failures = [str(reason) for reason in reason_codes if reason.is_failure]
+    with subscription_lock:
+        control_subscription_state = "rechazada" if failures else "aceptada"
+    if failures:
+        print(f"Simulador: el broker rechazó la suscripción a {topic} ({', '.join(failures)})", flush=True)
+    if connected:
+        publish_presence(client, True)
 
 
 def on_connect(client, userdata, flags, reason_code, properties) -> None:
     global connected
     connected = not reason_code.is_failure
-    print("Simulador: conectado al broker" if connected else f"Simulador: conexión rechazada ({reason_code})", flush=True)
+    log_mqtt_connection_state(
+        "conectado" if connected else "desconectado",
+        "Simulador: conectado al broker" if connected else f"Simulador: conexión rechazada ({reason_code})",
+    )
     if connected:
-        client.subscribe(CONTROL_TOPIC, qos=1)
+        subscribe_control_topic(client)
+        publish_presence(client, True)
 
 
 def on_message(client, userdata, message) -> None:
     if message.topic != CONTROL_TOPIC:
         return
     try:
+        if len(message.payload) > MAX_CONTROL_PAYLOAD_BYTES:
+            raise ValueError(f"el mensaje supera el límite de {MAX_CONTROL_PAYLOAD_BYTES} bytes")
         payload = json.loads(message.payload.decode("utf-8"))
         if not isinstance(payload, dict):
             raise ValueError("la configuración debe ser un objeto")
@@ -101,6 +198,7 @@ def on_message(client, userdata, message) -> None:
         solar_peak_kw = payload.get("solar_peak_kw", control["solar_peak_kw"])
         consumption_scale = payload.get("consumption_scale", control["consumption_scale"])
         latitude = payload.get("latitude", control["latitude"])
+        longitude = payload.get("longitude", control["longitude"])
         if not isinstance(paused, bool):
             raise ValueError("paused no es booleano")
         if isinstance(battery_capacity_kwh, bool) or not isinstance(battery_capacity_kwh, (int, float)) or not math.isfinite(battery_capacity_kwh) or not 0.1 <= battery_capacity_kwh <= 1000:
@@ -131,6 +229,8 @@ def on_message(client, userdata, message) -> None:
             raise ValueError("consumption_scale fuera de rango")
         if isinstance(latitude, bool) or not isinstance(latitude, (int, float)) or not math.isfinite(latitude) or not -90 <= latitude <= 90:
             raise ValueError("latitude fuera de rango")
+        if isinstance(longitude, bool) or not isinstance(longitude, (int, float)) or not math.isfinite(longitude) or not -180 <= longitude <= 180:
+            raise ValueError("longitude fuera de rango")
         with control_lock:
             control.update({
                 "paused": paused,
@@ -147,6 +247,7 @@ def on_message(client, userdata, message) -> None:
                 "solar_peak_kw": float(solar_peak_kw),
                 "consumption_scale": float(consumption_scale),
                 "latitude": float(latitude),
+                "longitude": float(longitude),
             })
         print(f"Simulador: configuración actualizada {control}", flush=True)
     except (UnicodeDecodeError, json.JSONDecodeError, RecursionError, TypeError, ValueError, OverflowError) as error:
@@ -161,7 +262,9 @@ def get_control() -> dict:
 def on_disconnect(client, userdata, disconnect_flags, reason_code, properties) -> None:
     global connected
     connected = False
-    print("Simulador: conexión interrumpida; esperando reconexión", flush=True)
+    with subscription_lock:
+        pending_subscriptions.clear()
+    log_mqtt_connection_state("desconectado", "Simulador: conexión interrumpida; esperando reconexión")
 
 
 def make_readings(
@@ -169,6 +272,7 @@ def make_readings(
     solar_peak_kw: float = SIMULATOR_SOLAR_PEAK_KW,
     consumption_scale: float = SIMULATOR_CONSUMPTION_SCALE,
     latitude_degrees: float = SIMULATOR_LATITUDE,
+    longitude_degrees: float = SIMULATOR_LONGITUDE,
     battery_capacity_kwh: float = BATTERY_CAPACITY_KWH,
     battery_charge_efficiency: float = BATTERY_CHARGE_EFFICIENCY,
     battery_discharge_efficiency: float = BATTERY_DISCHARGE_EFFICIENCY,
@@ -176,29 +280,56 @@ def make_readings(
     battery_max_soc_percent: float = BATTERY_MAX_SOC_PERCENT,
     elapsed_seconds: float = INTERVAL,
 ) -> tuple[dict[str, float], float]:
+    global cloud_cover_level, household_variation
     now = datetime.now(SIMULATOR_TIMEZONE)
     hour = now.hour + now.minute / 60 + now.second / 3600
     day_of_year = now.timetuple().tm_yday
     latitude = math.radians(latitude_degrees)
     declination = math.radians(23.44) * math.sin(2 * math.pi * (284 + day_of_year) / 365)
-    cosine_hour_angle = -math.tan(latitude) * math.tan(declination)
-    if cosine_hour_angle >= 1:
-        daylight = 0.0
-    else:
-        daylight_hours = 24.0 if cosine_hour_angle <= -1 else 2 * math.degrees(math.acos(cosine_hour_angle)) / 15
-        solar_noon = 12.5 + (1.0 if now.dst() and now.dst().total_seconds() else 0.0)
-        sunrise = solar_noon - daylight_hours / 2
-        daylight = max(0.0, math.sin(math.pi * (hour - sunrise) / daylight_hours)) if sunrise < hour < sunrise + daylight_hours else 0.0
-    summer_solstice_day = 172 if latitude_degrees >= 0 else 355
-    seasonal_irradiance = 0.25 + 0.75 * (0.5 + 0.5 * math.cos(2 * math.pi * (day_of_year - summer_solstice_day) / 365))
-    cloud_cover = random.uniform(0.62, 1.0)
+    day_angle = 2 * math.pi * (day_of_year - 81) / 365
+    equation_of_time_minutes = (
+        9.87 * math.sin(2 * day_angle)
+        - 7.53 * math.cos(day_angle)
+        - 1.5 * math.sin(day_angle)
+    )
+    daylight_saving = now.dst() or timedelta(0)
+    standard_offset = (now.utcoffset() or timedelta(0)) - daylight_saving
+    standard_meridian = standard_offset.total_seconds() / 240
+    solar_noon = 12 + daylight_saving.total_seconds() / 3600 - (
+        equation_of_time_minutes + 4 * (longitude_degrees - standard_meridian)
+    ) / 60
+    hour_angle = math.radians((hour - solar_noon) * 15)
+    solar_elevation = (
+        math.sin(latitude) * math.sin(declination)
+        + math.cos(latitude) * math.cos(declination) * math.cos(hour_angle)
+    )
+    daylight = min(1.0, max(0.0, solar_elevation))
+    cloud_elapsed = min(300.0, max(0.0, elapsed_seconds))
+    cloud_cover_level = min(1.0, max(
+        0.4,
+        cloud_cover_level
+        + (0.82 - cloud_cover_level) * cloud_elapsed / 300
+        + random.gauss(0, 0.035 * math.sqrt(cloud_elapsed / 60)),
+    ))
+    load_elapsed = min(300.0, max(0.0, elapsed_seconds))
+    load_decay = math.exp(-load_elapsed / 90)
+    household_variation = min(0.2, max(
+        -0.2,
+        load_decay * household_variation
+        + random.gauss(0, 0.07 * math.sqrt(1 - load_decay**2)),
+    ))
     production = min(
         solar_peak_kw,
-        max(0.0, solar_peak_kw * daylight * (seasonal_irradiance * cloud_cover + random.uniform(-0.015, 0.015))),
+        max(0.0, solar_peak_kw * daylight * (cloud_cover_level + random.uniform(-0.015, 0.015))),
     )
-    morning_peak = math.exp(-((hour - 8) / 1.8) ** 2)
-    evening_peak = math.exp(-((hour - 20) / 2.2) ** 2)
-    household_load = 0.58 + 0.65 * morning_peak + 1.15 * evening_peak + random.uniform(-0.12, 0.12)
+    weekend = now.weekday() >= 5
+    morning_center = 9 if weekend else 8
+    morning_amplitude = 0.5 if weekend else 0.65
+    evening_center = 20.5 if weekend else 20
+    evening_amplitude = 1.1 if weekend else 1.15
+    morning_peak = math.exp(-((hour - morning_center) / 1.8) ** 2)
+    evening_peak = math.exp(-((hour - evening_center) / 2.2) ** 2)
+    household_load = 0.58 + morning_amplitude * morning_peak + evening_amplitude * evening_peak + household_variation
     consumption = min(30.0, max(0.1, household_load * consumption_scale))
     net_energy_kwh = (production - consumption) * elapsed_seconds / 3600
     battery_change = (
@@ -224,10 +355,13 @@ def load_battery_state() -> float:
             raise ValueError("battery_percent no es un número finito")
         return min(100.0, max(0.0, float(battery)))
     except FileNotFoundError:
-        print("Simulador: sin estado previo; batería inicial al 64 %", flush=True)
+        print(f"Simulador: sin estado previo; batería inicial al {SIMULATOR_INITIAL_BATTERY_PERCENT:g} %", flush=True)
     except (OSError, json.JSONDecodeError, RecursionError, TypeError, ValueError, OverflowError) as error:
-        print(f"Simulador: no se pudo leer el estado ({error}); batería inicial al 64 %", flush=True)
-    return 64.0
+        print(
+            f"Simulador: no se pudo leer el estado ({error}); batería inicial al {SIMULATOR_INITIAL_BATTERY_PERCENT:g} %",
+            flush=True,
+        )
+    return SIMULATOR_INITIAL_BATTERY_PERCENT
 
 
 def save_battery_state(battery: float) -> None:
@@ -251,12 +385,18 @@ def main() -> None:
     client.on_connect = on_connect
     client.on_disconnect = on_disconnect
     client.on_message = on_message
+    client.on_subscribe = on_subscribe
+    client.will_set(STATUS_TOPIC, json.dumps({"online": False}), qos=1, retain=True)
     signal.signal(signal.SIGTERM, handle_termination_signal)
     client.connect_async(MQTT_HOST, MQTT_PORT, keepalive=60)
     client.loop_start()
+    heartbeat_thread = threading.Thread(target=presence_heartbeat, args=(client,), daemon=True)
+    heartbeat_thread.start()
     battery = load_battery_state()
     cycle = 0
     last_sample_monotonic = None
+    battery_state_write_failed = False
+    last_publish_failures = ()
     try:
         while not shutdown_requested.is_set():
             settings = get_control()
@@ -279,6 +419,7 @@ def main() -> None:
                     settings["solar_peak_kw"],
                     settings["consumption_scale"],
                     settings["latitude"],
+                    settings["longitude"],
                     settings["battery_capacity_kwh"],
                     settings["battery_charge_efficiency"],
                     settings["battery_discharge_efficiency"],
@@ -286,6 +427,7 @@ def main() -> None:
                     settings["battery_max_soc_percent"],
                     elapsed_seconds,
                 )
+                publish_failures = []
                 for metric, value in readings.items():
                     topic, unit = TOPICS[metric]
                     payload = {
@@ -301,10 +443,37 @@ def main() -> None:
                         else:
                             payload["value"] = -1
                     encoded_payload = json.dumps(payload)
-                    client.publish(topic, encoded_payload, qos=1)
+                    publish_info = client.publish(topic, encoded_payload, qos=1)
+                    if publish_info.rc != mqtt.MQTT_ERR_SUCCESS:
+                        publish_failures.append(metric)
                     if duplicate_cycle:
-                        client.publish(topic, encoded_payload, qos=1)
-                save_battery_state(battery)
+                        duplicate_info = client.publish(topic, encoded_payload, qos=1)
+                        if duplicate_info.rc != mqtt.MQTT_ERR_SUCCESS and metric not in publish_failures:
+                            publish_failures.append(metric)
+                current_publish_failures = tuple(publish_failures)
+                if current_publish_failures and current_publish_failures != last_publish_failures:
+                    metric_labels = {
+                        "production": "producción",
+                        "consumption": "consumo",
+                        "battery": "batería",
+                    }
+                    print(
+                        "Simulador: no se pudieron encolar lecturas MQTT de "
+                        f"{', '.join(metric_labels[metric] for metric in current_publish_failures)}",
+                        flush=True,
+                    )
+                elif last_publish_failures and not current_publish_failures:
+                    print("Simulador: publicación de lecturas MQTT recuperada", flush=True)
+                last_publish_failures = current_publish_failures
+                try:
+                    save_battery_state(battery)
+                    if battery_state_write_failed:
+                        print("Simulador: persistencia del estado de batería recuperada", flush=True)
+                    battery_state_write_failed = False
+                except OSError as error:
+                    if not battery_state_write_failed:
+                        print(f"Simulador: no se pudo guardar el estado de batería; continúa en memoria ({error})", flush=True)
+                    battery_state_write_failed = True
                 print(
                     f"Producción {readings['production']} kW · consumo {readings['consumption']} kW · batería {readings['battery']} %",
                     flush=True,
@@ -316,6 +485,15 @@ def main() -> None:
     except KeyboardInterrupt:
         pass
     finally:
+        shutdown_requested.set()
+        heartbeat_thread.join()
+        if connected:
+            presence_info = publish_presence(client, False)
+            if presence_info.rc == mqtt.MQTT_ERR_SUCCESS:
+                try:
+                    presence_info.wait_for_publish(timeout=2)
+                except (RuntimeError, ValueError) as error:
+                    print(f"Simulador: no se pudo confirmar la desconexión MQTT ({error})", flush=True)
         client.disconnect()
         client.loop_stop()
 
