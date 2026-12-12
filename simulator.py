@@ -12,57 +12,56 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
+from config_utils import (
+    bounded_env_float,
+    bounded_env_int,
+    finite_env_float,
+    integer_env,
+    reject_duplicate_json_keys,
+    timezone_env,
+)
 import paho.mqtt.client as mqtt
 from paho.mqtt.enums import CallbackAPIVersion
 
 
 MQTT_HOST = os.getenv("MQTT_HOST", "localhost")
-MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
+MQTT_PORT = integer_env("MQTT_PORT", "1883")
 if not 1 <= MQTT_PORT <= 65535:
     raise ValueError("MQTT_PORT debe estar entre 1 y 65535")
-
-
-def finite_env_float(name: str, default: str) -> float:
-    try:
-        value = float(os.getenv(name, default))
-    except ValueError as error:
-        raise ValueError(f"{name} debe ser un número") from error
-    if not math.isfinite(value):
-        raise ValueError(f"{name} debe ser un número finito")
-    return value
 
 
 SIMULATOR_INTERVAL_SECONDS = finite_env_float("SIMULATOR_INTERVAL_SECONDS", "3")
 if not 1 <= SIMULATOR_INTERVAL_SECONDS <= 86400:
     raise ValueError("SIMULATOR_INTERVAL_SECONDS debe estar entre 1 y 86400 segundos")
 INTERVAL = SIMULATOR_INTERVAL_SECONDS
-BATTERY_CAPACITY_KWH = min(1000.0, max(0.1, finite_env_float("BATTERY_CAPACITY_KWH", "15")))
-BATTERY_CHARGE_EFFICIENCY = min(1.0, max(0.1, finite_env_float("BATTERY_CHARGE_EFFICIENCY", "0.95")))
-BATTERY_DISCHARGE_EFFICIENCY = min(1.0, max(0.1, finite_env_float("BATTERY_DISCHARGE_EFFICIENCY", "0.95")))
-BATTERY_MIN_SOC_PERCENT = min(99.0, max(0.0, finite_env_float("BATTERY_MIN_SOC_PERCENT", "8")))
-BATTERY_MAX_SOC_PERCENT = min(100.0, max(1.0, finite_env_float("BATTERY_MAX_SOC_PERCENT", "95")))
+BATTERY_CAPACITY_KWH = bounded_env_float("BATTERY_CAPACITY_KWH", "15", 0.1, 1000)
+BATTERY_CHARGE_EFFICIENCY = bounded_env_float("BATTERY_CHARGE_EFFICIENCY", "0.95", 0.1, 1)
+BATTERY_DISCHARGE_EFFICIENCY = bounded_env_float("BATTERY_DISCHARGE_EFFICIENCY", "0.95", 0.1, 1)
+BATTERY_MIN_SOC_PERCENT = bounded_env_float("BATTERY_MIN_SOC_PERCENT", "8", 0, 99)
+BATTERY_MAX_SOC_PERCENT = bounded_env_float("BATTERY_MAX_SOC_PERCENT", "95", 1, 100)
 if BATTERY_MIN_SOC_PERCENT >= BATTERY_MAX_SOC_PERCENT:
     raise ValueError("BATTERY_MIN_SOC_PERCENT debe ser menor que BATTERY_MAX_SOC_PERCENT")
-DUPLICATE_EVERY = min(10000, max(0, int(os.getenv("SIMULATOR_DUPLICATE_EVERY", "0"))))
-DELAY_EVERY = min(10000, max(0, int(os.getenv("SIMULATOR_DELAY_EVERY", "0"))))
-DELAY_SECONDS = min(300.0, max(0.0, finite_env_float("SIMULATOR_DELAY_SECONDS", "8")))
-INVALID_EVERY = min(10000, max(0, int(os.getenv("SIMULATOR_INVALID_EVERY", "0"))))
+DUPLICATE_EVERY = bounded_env_int("SIMULATOR_DUPLICATE_EVERY", "0", 0, 10000)
+DELAY_EVERY = bounded_env_int("SIMULATOR_DELAY_EVERY", "0", 0, 10000)
+DELAY_SECONDS = bounded_env_float("SIMULATOR_DELAY_SECONDS", "8", 0, 300)
+INVALID_EVERY = bounded_env_int("SIMULATOR_INVALID_EVERY", "0", 0, 10000)
 INVALID_KIND = os.getenv("SIMULATOR_INVALID_KIND", "unit")
 if INVALID_KIND not in ("unit", "range"):
     raise ValueError("SIMULATOR_INVALID_KIND debe ser 'unit' o 'range'")
-SIMULATOR_TIMEZONE = ZoneInfo(os.getenv("SIMULATOR_TIMEZONE", "Europe/Madrid"))
-SIMULATOR_LATITUDE = min(90.0, max(-90.0, finite_env_float("SIMULATOR_LATITUDE", "40.4168")))
-SIMULATOR_LONGITUDE = min(180.0, max(-180.0, finite_env_float("SIMULATOR_LONGITUDE", "-3.7038")))
-SIMULATOR_SOLAR_PEAK_KW = min(30.0, max(0.0, finite_env_float("SIMULATOR_SOLAR_PEAK_KW", "5.2")))
-SIMULATOR_CONSUMPTION_SCALE = min(10.0, max(0.1, finite_env_float("SIMULATOR_CONSUMPTION_SCALE", "1.0")))
-SIMULATOR_INITIAL_BATTERY_PERCENT = min(100.0, max(0.0, finite_env_float("SIMULATOR_INITIAL_BATTERY_PERCENT", "64")))
+SIMULATOR_TIMEZONE = timezone_env("SIMULATOR_TIMEZONE", "Europe/Madrid")
+SIMULATOR_LATITUDE = bounded_env_float("SIMULATOR_LATITUDE", "40.4168", -90, 90)
+SIMULATOR_LONGITUDE = bounded_env_float("SIMULATOR_LONGITUDE", "-3.7038", -180, 180)
+SIMULATOR_SOLAR_PEAK_KW = bounded_env_float("SIMULATOR_SOLAR_PEAK_KW", "5.2", 0, 30)
+SIMULATOR_CONSUMPTION_SCALE = bounded_env_float("SIMULATOR_CONSUMPTION_SCALE", "1.0", 0.1, 10)
+SIMULATOR_INITIAL_BATTERY_PERCENT = bounded_env_float("SIMULATOR_INITIAL_BATTERY_PERCENT", "64", 0, 100)
 STATE_PATH = Path(os.getenv("SIMULATOR_STATE_PATH", "data/simulator-state.json"))
 cloud_cover_level = 0.82
 household_variation = 0.0
 CONTROL_TOPIC = "energy/control/simulator"
 STATUS_TOPIC = "energy/status/simulator"
+
+
 PRESENCE_INTERVAL_SECONDS = 10.0
 MAX_CONTROL_PAYLOAD_BYTES = 4096
 presence_publish_lock = threading.Lock()
@@ -181,7 +180,7 @@ def on_message(client, userdata, message) -> None:
     try:
         if len(message.payload) > MAX_CONTROL_PAYLOAD_BYTES:
             raise ValueError(f"el mensaje supera el límite de {MAX_CONTROL_PAYLOAD_BYTES} bytes")
-        payload = json.loads(message.payload.decode("utf-8"))
+        payload = json.loads(message.payload.decode("utf-8"), object_pairs_hook=reject_duplicate_json_keys)
         if not isinstance(payload, dict):
             raise ValueError("la configuración debe ser un objeto")
         paused = payload.get("paused")
@@ -348,7 +347,10 @@ def make_readings(
 
 def load_battery_state() -> float:
     try:
-        state = json.loads(STATE_PATH.read_text(encoding="utf-8"))
+        state = json.loads(
+            STATE_PATH.read_text(encoding="utf-8"),
+            object_pairs_hook=reject_duplicate_json_keys,
+        )
         if not isinstance(state, dict):
             raise ValueError("el archivo de estado no contiene un objeto")
         battery = state.get("battery_percent")

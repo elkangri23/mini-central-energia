@@ -64,6 +64,10 @@
     .diagnostics-note { color: #929a92; font-size: 10px; }
     .diagnostics-note.error { color: #a23c33; font-weight: 650; }
     .diagnostics-note.running { color: #91691d; font-weight: 600; }
+    .storage-summary { display: flex; flex-wrap: wrap; gap: 9px; }
+    .storage-item { display: flex; align-items: baseline; gap: 10px; min-width: 150px; padding: 10px 12px; border: 1px solid #edf0eb; border-radius: 11px; background: #fcfdfb; }
+    .storage-label { color: #778178; font-size: 11px; }
+    .storage-value { color: var(--ink); font-size: 13px; font-weight: 650; font-variant-numeric: tabular-nums; }
     .diagnostics-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 9px; }
     .diagnostic-item { min-width: 0; padding: 12px 12px 10px; border: 1px solid #edf0eb; border-radius: 11px; background: #fcfdfb; }
     .diagnostic-label { min-height: 27px; color: #778178; font-size: 10px; line-height: 1.35; }
@@ -285,6 +289,15 @@
       </div>
     </section>
 
+    <section class="diagnostics-card" aria-label="Almacenamiento del histórico">
+      <div class="diagnostics-heading"><h2 class="diagnostics-title">Almacenamiento del histórico</h2><span class="diagnostics-note">SQLite puede conservar espacio reutilizable tras purgar lecturas.</span></div>
+      <div class="storage-summary">
+        <div class="storage-item"><span class="storage-label">Base SQLite</span><strong id="database-size" class="storage-value">—</strong></div>
+        <div class="storage-item"><span class="storage-label">WAL activo</span><strong id="database-wal-size" class="storage-value">—</strong></div>
+        <div class="storage-item"><span class="storage-label">Total</span><strong id="database-total-size" class="storage-value">—</strong></div>
+      </div>
+    </section>
+
     <section class="simulator-controls" aria-label="Controles del simulador">
       <div class="diagnostics-heading"><h2 class="diagnostics-title">Experimentos del simulador</h2><span class="diagnostics-note">Los cambios se envían por MQTT sin reiniciar; la capacidad recalcula los kWh manteniendo el porcentaje actual.</span></div>
       <div class="sim-control-grid">
@@ -500,6 +513,7 @@
         max: Number(status.battery_max_soc_percent),
       };
       updateDiagnostics(status.ingestion, status);
+      updateStorageStatus(status);
       const ingestionSubscription = status.mqtt_subscriptions?.['energy/+'];
       const failedSubscriptions = Object.entries(status.mqtt_subscriptions || {}).filter(([, state]) => (
         state.startsWith('rechazada') || state.startsWith('error al solicitar')
@@ -675,6 +689,27 @@
       uptimeNote.textContent = `Contadores desde ${startedLabel} · activo ${uptimeLabel} · ${retentionLabel}`;
       uptimeNote.classList.toggle('error', retentionDays > 0 && status.data_retention_last_success === false && !status.data_retention_running);
       uptimeNote.classList.toggle('running', retentionDays > 0 && Boolean(status.data_retention_running));
+    }
+
+    function formatBytes(value) {
+      if (value == null || value === '') return 'No disponible';
+      const bytes = Number(value);
+      if (!Number.isFinite(bytes) || bytes < 0) return 'No disponible';
+      if (bytes < 1024) return `${bytes} B`;
+      const units = ['KiB', 'MiB', 'GiB', 'TiB'];
+      let size = bytes;
+      let unitIndex = -1;
+      do {
+        size /= 1024;
+        unitIndex += 1;
+      } while (size >= 1024 && unitIndex < units.length - 1);
+      return `${size.toLocaleString('es-ES', { maximumFractionDigits: 1 })} ${units[unitIndex]}`;
+    }
+
+    function updateStorageStatus(status) {
+      document.getElementById('database-size').textContent = formatBytes(status.database_size_bytes);
+      document.getElementById('database-wal-size').textContent = formatBytes(status.database_wal_size_bytes);
+      document.getElementById('database-total-size').textContent = formatBytes(status.database_total_size_bytes);
     }
 
     function updateSimulatorConnectionStatus(status) {

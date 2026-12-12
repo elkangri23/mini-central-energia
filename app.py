@@ -18,8 +18,15 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import ParseResult, parse_qs, urlparse
-from zoneinfo import ZoneInfo
 
+from config_utils import (
+    bounded_env_float,
+    bounded_env_int,
+    finite_env_float,
+    integer_env,
+    reject_duplicate_json_keys,
+    timezone_env,
+)
 import paho.mqtt.client as mqtt
 from paho.mqtt.enums import CallbackAPIVersion
 
@@ -38,22 +45,12 @@ def process_lifetime_payload(now: datetime | None = None) -> dict:
 BASE_DIR = Path(__file__).resolve().parent
 DATABASE_PATH = Path(os.getenv("DATABASE_PATH", str(BASE_DIR / "data" / "energy.db")))
 MQTT_HOST = os.getenv("MQTT_HOST", "localhost")
-MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
+MQTT_PORT = integer_env("MQTT_PORT", "1883")
 if not 1 <= MQTT_PORT <= 65535:
     raise ValueError("MQTT_PORT debe estar entre 1 y 65535")
-HTTP_PORT = int(os.getenv("HTTP_PORT", "8000"))
+HTTP_PORT = integer_env("HTTP_PORT", "8000")
 if not 1 <= HTTP_PORT <= 65535:
     raise ValueError("HTTP_PORT debe estar entre 1 y 65535")
-
-
-def finite_env_float(name: str, default: str) -> float:
-    try:
-        value = float(os.getenv(name, default))
-    except ValueError as error:
-        raise ValueError(f"{name} debe ser un número") from error
-    if not math.isfinite(value):
-        raise ValueError(f"{name} debe ser un número finito")
-    return value
 
 
 def nonnegative_env_seconds(name: str, default: str) -> float:
@@ -63,19 +60,17 @@ def nonnegative_env_seconds(name: str, default: str) -> float:
     return value
 
 
-STALE_AFTER_SECONDS = int(os.getenv("STALE_AFTER_SECONDS", "20"))
+STALE_AFTER_SECONDS = integer_env("STALE_AFTER_SECONDS", "20")
 if STALE_AFTER_SECONDS <= 0:
     raise ValueError("STALE_AFTER_SECONDS debe ser un entero mayor que cero")
-SIMULATOR_PRESENCE_TIMEOUT_SECONDS = int(os.getenv("SIMULATOR_PRESENCE_TIMEOUT_SECONDS", "30"))
-if not 25 <= SIMULATOR_PRESENCE_TIMEOUT_SECONDS <= 3600:
-    raise ValueError("SIMULATOR_PRESENCE_TIMEOUT_SECONDS debe estar entre 25 y 3600 segundos")
+SIMULATOR_PRESENCE_TIMEOUT_SECONDS = bounded_env_int("SIMULATOR_PRESENCE_TIMEOUT_SECONDS", "30", 25, 3600)
 DELAYED_AFTER_SECONDS = nonnegative_env_seconds("DELAYED_AFTER_SECONDS", "5")
 FUTURE_TOLERANCE_SECONDS = nonnegative_env_seconds("FUTURE_TOLERANCE_SECONDS", "5")
-BATTERY_CAPACITY_KWH = min(1000.0, max(0.1, finite_env_float("BATTERY_CAPACITY_KWH", "15")))
-BATTERY_CHARGE_EFFICIENCY = min(1.0, max(0.1, finite_env_float("BATTERY_CHARGE_EFFICIENCY", "0.95")))
-BATTERY_DISCHARGE_EFFICIENCY = min(1.0, max(0.1, finite_env_float("BATTERY_DISCHARGE_EFFICIENCY", "0.95")))
-BATTERY_MIN_SOC_PERCENT = min(99.0, max(0.0, finite_env_float("BATTERY_MIN_SOC_PERCENT", "8")))
-BATTERY_MAX_SOC_PERCENT = min(100.0, max(1.0, finite_env_float("BATTERY_MAX_SOC_PERCENT", "95")))
+BATTERY_CAPACITY_KWH = bounded_env_float("BATTERY_CAPACITY_KWH", "15", 0.1, 1000)
+BATTERY_CHARGE_EFFICIENCY = bounded_env_float("BATTERY_CHARGE_EFFICIENCY", "0.95", 0.1, 1)
+BATTERY_DISCHARGE_EFFICIENCY = bounded_env_float("BATTERY_DISCHARGE_EFFICIENCY", "0.95", 0.1, 1)
+BATTERY_MIN_SOC_PERCENT = bounded_env_float("BATTERY_MIN_SOC_PERCENT", "8", 0, 99)
+BATTERY_MAX_SOC_PERCENT = bounded_env_float("BATTERY_MAX_SOC_PERCENT", "95", 1, 100)
 if BATTERY_MIN_SOC_PERCENT >= BATTERY_MAX_SOC_PERCENT:
     raise ValueError("BATTERY_MIN_SOC_PERCENT debe ser menor que BATTERY_MAX_SOC_PERCENT")
 
@@ -97,16 +92,10 @@ TARIFF_SETTINGS = dict(TARIFF_DEFAULTS)
 TARIFF_HISTORY = [{"effective_at": "1970-01-01T00:00:00.000Z", **TARIFF_DEFAULTS}]
 _tariff_lock = threading.Lock()
 ENERGY_WINDOW_HOURS = 24
-MAX_ENERGY_GAP_SECONDS = int(os.getenv("MAX_ENERGY_GAP_SECONDS", "120"))
-if not 1 <= MAX_ENERGY_GAP_SECONDS <= 3600:
-    raise ValueError("MAX_ENERGY_GAP_SECONDS debe estar entre 1 y 3600 segundos")
-try:
-    DATA_RETENTION_DAYS = int(os.getenv("DATA_RETENTION_DAYS", "0"))
-except ValueError as error:
-    raise ValueError("DATA_RETENTION_DAYS debe ser un entero entre 0 y 36500") from error
-if not 0 <= DATA_RETENTION_DAYS <= 36500:
-    raise ValueError("DATA_RETENTION_DAYS debe ser un entero entre 0 y 36500")
+MAX_ENERGY_GAP_SECONDS = bounded_env_int("MAX_ENERGY_GAP_SECONDS", "120", 1, 3600)
+DATA_RETENTION_DAYS = bounded_env_int("DATA_RETENTION_DAYS", "0", 0, 36500)
 RETENTION_DELETE_BATCH_SIZE = 10000
+RETENTION_BATCH_PAUSE_SECONDS = 0.01
 _retention_lock = threading.Lock()
 _retention_stats = {
     "last_run_at": None,
@@ -117,7 +106,7 @@ _retention_stats = {
     "current_run_deleted": 0,
 }
 MAX_MQTT_PAYLOAD_BYTES = 4096
-ENERGY_TIMEZONE = ZoneInfo(os.getenv("SIMULATOR_TIMEZONE", "Europe/Madrid"))
+ENERGY_TIMEZONE = timezone_env("SIMULATOR_TIMEZONE", "Europe/Madrid")
 METRICS = {
     "production": {"label": "Producción solar", "unit": "kW", "topic": "energy/production", "min": 0, "max": 30},
     "consumption": {"label": "Consumo de la vivienda", "unit": "kW", "topic": "energy/consumption", "min": 0, "max": 30},
@@ -139,15 +128,15 @@ SIMULATOR_CONTROL = {
     "battery_discharge_efficiency": BATTERY_DISCHARGE_EFFICIENCY,
     "battery_min_soc_percent": BATTERY_MIN_SOC_PERCENT,
     "battery_max_soc_percent": BATTERY_MAX_SOC_PERCENT,
-    "duplicate_every": min(10000, max(0, int(os.getenv("SIMULATOR_DUPLICATE_EVERY", "0")))),
-    "delay_every": min(10000, max(0, int(os.getenv("SIMULATOR_DELAY_EVERY", "0")))),
-    "delay_seconds": min(300.0, max(0.0, finite_env_float("SIMULATOR_DELAY_SECONDS", "8"))),
-    "invalid_every": min(10000, max(0, int(os.getenv("SIMULATOR_INVALID_EVERY", "0")))),
+    "duplicate_every": bounded_env_int("SIMULATOR_DUPLICATE_EVERY", "0", 0, 10000),
+    "delay_every": bounded_env_int("SIMULATOR_DELAY_EVERY", "0", 0, 10000),
+    "delay_seconds": bounded_env_float("SIMULATOR_DELAY_SECONDS", "8", 0, 300),
+    "invalid_every": bounded_env_int("SIMULATOR_INVALID_EVERY", "0", 0, 10000),
     "invalid_kind": os.getenv("SIMULATOR_INVALID_KIND", "unit"),
-    "solar_peak_kw": min(30.0, max(0.0, finite_env_float("SIMULATOR_SOLAR_PEAK_KW", "5.2"))),
-    "consumption_scale": min(10.0, max(0.1, finite_env_float("SIMULATOR_CONSUMPTION_SCALE", "1.0"))),
-    "latitude": min(90.0, max(-90.0, finite_env_float("SIMULATOR_LATITUDE", "40.4168"))),
-    "longitude": min(180.0, max(-180.0, finite_env_float("SIMULATOR_LONGITUDE", "-3.7038"))),
+    "solar_peak_kw": bounded_env_float("SIMULATOR_SOLAR_PEAK_KW", "5.2", 0, 30),
+    "consumption_scale": bounded_env_float("SIMULATOR_CONSUMPTION_SCALE", "1.0", 0.1, 10),
+    "latitude": bounded_env_float("SIMULATOR_LATITUDE", "40.4168", -90, 90),
+    "longitude": bounded_env_float("SIMULATOR_LONGITUDE", "-3.7038", -180, 180),
 }
 if SIMULATOR_CONTROL["invalid_kind"] not in ("unit", "range"):
     raise ValueError("SIMULATOR_INVALID_KIND debe ser 'unit' o 'range'")
@@ -271,6 +260,16 @@ def database_connection() -> Iterator[sqlite3.Connection]:
         connection.close()
 
 
+def sqlite_file_size(path: Path) -> int | None:
+    try:
+        return path.stat().st_size
+    except FileNotFoundError:
+        return 0
+    except OSError as error:
+        print(f"HTTP: no se pudo consultar el tamaño de un archivo SQLite ({error})", flush=True)
+        return None
+
+
 def initialize_database() -> None:
     with database_connection() as connection:
         connection.execute("PRAGMA journal_mode=WAL")
@@ -317,7 +316,9 @@ def initialize_database() -> None:
         first_reading = connection.execute("SELECT MIN(timestamp) AS timestamp FROM readings").fetchone()
     if saved is not None:
         try:
-            config = DashboardHandler.apply_simulator_config(json.loads(saved["setting_value"]))
+            config = DashboardHandler.apply_simulator_config(
+                json.loads(saved["setting_value"], object_pairs_hook=reject_duplicate_json_keys)
+            )
             with _simulator_control_lock:
                 SIMULATOR_CONTROL.update(config)
             print("Ingestor: configuración del simulador recuperada de SQLite", flush=True)
@@ -334,7 +335,9 @@ def initialize_database() -> None:
         current_tariff = dict(TARIFF_DEFAULTS)
         if saved_tariff is not None:
             try:
-                current_tariff = validate_tariff_config(json.loads(saved_tariff["setting_value"]))
+                current_tariff = validate_tariff_config(
+                    json.loads(saved_tariff["setting_value"], object_pairs_hook=reject_duplicate_json_keys)
+                )
             except (json.JSONDecodeError, RecursionError, TypeError, ValueError, OverflowError) as error:
                 print(f"Ingestor: tarifas guardadas no válidas ({error}); se usarán las iniciales", flush=True)
         baseline_at = first_reading["timestamp"] if first_reading and first_reading["timestamp"] else datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
@@ -378,6 +381,8 @@ def prune_expired_readings(
                 progress_callback(deleted)
             if deleted < RETENTION_DELETE_BATCH_SIZE:
                 break
+            if stop_event is not None and stop_event.wait(RETENTION_BATCH_PAUSE_SECONDS):
+                return deleted_total
     return deleted_total
 
 
@@ -530,7 +535,7 @@ def store_message(topic: str, raw_payload: bytes) -> tuple[bool, float]:
         raise ValueError("tópico no reconocido")
     if len(raw_payload) > MAX_MQTT_PAYLOAD_BYTES:
         raise ValueError(f"el mensaje supera el límite de {MAX_MQTT_PAYLOAD_BYTES} bytes")
-    payload = json.loads(raw_payload.decode("utf-8"))
+    payload = json.loads(raw_payload.decode("utf-8"), object_pairs_hook=reject_duplicate_json_keys)
     if not isinstance(payload, dict):
         raise ValueError("el mensaje debe ser un objeto JSON")
     event_id = payload.get("event_id")
@@ -659,7 +664,7 @@ def mqtt_on_message(client, userdata, message) -> None:
         try:
             if len(message.payload) > MAX_MQTT_PAYLOAD_BYTES:
                 raise ValueError(f"el mensaje supera el límite de {MAX_MQTT_PAYLOAD_BYTES} bytes")
-            payload = json.loads(message.payload.decode("utf-8"))
+            payload = json.loads(message.payload.decode("utf-8"), object_pairs_hook=reject_duplicate_json_keys)
             if not isinstance(payload, dict) or not isinstance(payload.get("online"), bool):
                 raise ValueError("el estado del simulador debe incluir online como booleano")
             control_subscription = payload.get("control_subscription", "desconocida")
@@ -1162,6 +1167,17 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.send_json({"error": "URL de solicitud no válida"}, 400)
             return None
 
+    def validate_scalar_query(self, query: dict, allowed: set[str]) -> bool:
+        unknown = sorted(set(query) - allowed)
+        if unknown:
+            self.send_json({"error": "Parámetros no reconocidos", "parameters": unknown}, 400)
+            return False
+        repeated = sorted(key for key, values in query.items() if len(values) != 1)
+        if repeated:
+            self.send_json({"error": "Cada parámetro solo puede aparecer una vez", "parameters": repeated}, 400)
+            return False
+        return True
+
     def do_GET(self) -> None:
         self.response_started = False
         try:
@@ -1179,6 +1195,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
         parsed = self.parsed_request_url()
         if parsed is None:
             return
+        if parsed.path in {
+            "/healthz", "/api/simulator/config", "/api/tariff", "/api/tariff.csv", "/api/status", "/api/energy",
+        } and not self.validate_scalar_query(parse_qs(parsed.query, keep_blank_values=True), set()):
+            return
         if parsed.path == "/healthz":
             self.health_payload()
         elif parsed.path == "/api/simulator/config":
@@ -1190,15 +1210,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
         elif parsed.path == "/api/status":
             self.send_json(self.status_payload())
         elif parsed.path == "/api/readings":
-            self.readings_payload(parse_qs(parsed.query))
+            self.readings_payload(parse_qs(parsed.query, keep_blank_values=True))
         elif parsed.path == "/api/export.csv":
-            self.export_csv(parse_qs(parsed.query))
+            self.export_csv(parse_qs(parsed.query, keep_blank_values=True))
         elif parsed.path == "/api/energy":
             self.send_json(self.energy_payload())
         elif parsed.path == "/api/energy/daily":
-            self.daily_energy_payload(parse_qs(parsed.query))
+            self.daily_energy_payload(parse_qs(parsed.query, keep_blank_values=True))
         elif parsed.path == "/api/energy/daily.csv":
-            self.daily_energy_csv(parse_qs(parsed.query))
+            self.daily_energy_csv(parse_qs(parsed.query, keep_blank_values=True))
         elif parsed.path == "/" or parsed.path == "/index.html":
             self.serve_index()
         else:
@@ -1210,6 +1230,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         if parsed.path not in ("/api/simulator/config", "/api/tariff"):
             self.send_json({"error": "No encontrado"}, 404)
+            return
+        if not self.validate_scalar_query(parse_qs(parsed.query, keep_blank_values=True), set()):
             return
         origin = self.headers.get("Origin")
         if origin:
@@ -1243,7 +1265,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.send_json({"error": "El cuerpo no puede superar los 4096 bytes"}, 413)
             return
         try:
-            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            payload = json.loads(
+                self.rfile.read(length).decode("utf-8"),
+                object_pairs_hook=reject_duplicate_json_keys,
+            )
             if parsed.path == "/api/tariff":
                 try:
                     with _tariff_lock:
@@ -1432,9 +1457,19 @@ class DashboardHandler(BaseHTTPRequestHandler):
             simulator_paused = SIMULATOR_CONTROL["paused"]
             battery_min_soc_percent = SIMULATOR_CONTROL["battery_min_soc_percent"]
             battery_max_soc_percent = SIMULATOR_CONTROL["battery_max_soc_percent"]
+        database_size_bytes = sqlite_file_size(DATABASE_PATH)
+        database_wal_size_bytes = sqlite_file_size(Path(f"{DATABASE_PATH}-wal"))
+        database_total_size_bytes = (
+            database_size_bytes + database_wal_size_bytes
+            if database_size_bytes is not None and database_wal_size_bytes is not None
+            else None
+        )
         return {
             **process_lifetime_payload(now),
             **retention_status_payload(),
+            "database_size_bytes": database_size_bytes,
+            "database_wal_size_bytes": database_wal_size_bytes,
+            "database_total_size_bytes": database_total_size_bytes,
             "mqtt_connected": connected,
             "mqtt_subscriptions": subscriptions,
             "ingestion_ready": mqtt_ingestion_ready(connected, subscriptions),
@@ -1469,6 +1504,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         }
 
     def parse_daily_days(self, query: dict) -> int | None:
+        if not self.validate_scalar_query(query, {"days"}):
+            return None
         try:
             days = int(query.get("days", ["7"])[0])
         except ValueError:
@@ -1599,6 +1636,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def readings_payload(self, query: dict) -> None:
+        if not self.validate_scalar_query(query, {"metric", "hours", "limit"}):
+            return
         metric = query.get("metric", [""])[0]
         if metric not in HISTORICAL_METRICS:
             self.send_json({"error": "Métrica no válida", "metrics": list(HISTORICAL_METRICS)}, 400)
@@ -1630,6 +1669,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         })
 
     def export_csv(self, query: dict) -> None:
+        if not self.validate_scalar_query(query, {"metric", "hours", "all"}):
+            return
         metric = query.get("metric", [""])[0]
         if metric not in HISTORICAL_METRICS:
             self.send_json({"error": "Métrica no válida", "metrics": list(HISTORICAL_METRICS)}, 400)
